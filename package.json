@@ -9,6 +9,9 @@
     "build": "npm --prefix web run build",
     "test:server": "node server/test/signaling.test.js",
     "test:e2e": "node web/test/e2e.mjs",
-    "test": "npm run test:server && npm run test:e2e"
+    "test": "npm run test:server && npm run test:e2e",
+    "test:mysql": "npm --prefix server run test:mysql",
+    "test:cluster": "npm --prefix server run test:cluster",
+    "test:all": "npm run test:server && npm run test:mysql && npm run test:cluster"
   }
 }

@@ -3,21 +3,26 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "remote-desk 信令与设备管理服务（Koa2 + Socket.IO + node:sqlite）",
+  "description": "remote-desk 信令与设备管理服务（Koa2 + Socket.IO + SQLite/MySQL + Redis）",
   "main": "src/index.js",
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "test": "node test/signaling.test.js"
+    "test": "node test/signaling.test.js",
+    "test:mysql": "DB_DRIVER=mysql node test/signaling.test.js",
+    "test:cluster": "node test/cluster.test.js"
   },
   "engines": {
     "node": ">=22.5.0"
   },
   "dependencies": {
     "@koa/cors": "^5.0.0",
-    "koa": "^2.15.3",
     "@koa/router": "^13.1.0",
+    "@socket.io/redis-adapter": "^8.3.0",
+    "koa": "^2.15.3",
     "koa-bodyparser": "^4.4.1",
+    "mysql2": "^3.26.6",
+    "redis": "^4.7.1",
     "socket.io": "^4.8.1"
   },
   "devDependencies": {

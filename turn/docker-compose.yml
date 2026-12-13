@@ -1,18 +1,63 @@
-# 单机一键起：信令服务 + coturn 中继
+# 一键起：信令服务 + MySQL + Redis + coturn 中继
 # 用法：docker compose up -d
-# 前置：把 turn/turnserver.conf 里的 realm 与 static-auth-secret 换掉
+# 前置：把 turn/turnserver.conf 里的 realm 与 static-auth-secret 换掉；
+#       把下面所有 change-me / REPLACE_WITH_... 换掉。
 services:
+  mysql:
+    image: mysql:8.0
+    container_name: remote-desk-mysql
+    restart: unless-stopped
+    command: ['--character-set-server=utf8mb4', '--collation-server=utf8mb4_unicode_ci']
+    environment:
+      MYSQL_ROOT_PASSWORD: REPLACE_WITH_DB_ROOT_PASSWORD
+      MYSQL_DATABASE: remote_desk
+      MYSQL_USER: remote
+      MYSQL_PASSWORD: REPLACE_WITH_DB_PASSWORD
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-uroot', '-pREPLACE_WITH_DB_ROOT_PASSWORD']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: remote-desk-redis
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   server:
     build:
       context: ..
       dockerfile: turn/Dockerfile
     container_name: remote-desk-server
     restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     ports:
       - '7100:7100'
     environment:
       PORT: 7100
-      DB_FILE: /app/server/data/remote-desk.db
+      # 数据库：走 MySQL（想退回 SQLite 就把下面四行删掉，并改回 DB_FILE）
+      DB_DRIVER: mysql
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: remote
+      MYSQL_PASSWORD: REPLACE_WITH_DB_PASSWORD
+      MYSQL_DATABASE: remote_desk
+      # 状态层与多实例：走 Redis
+      REDIS_URL: redis://redis:6379/0
       # 生产必须替换
       JWT_SECRET: change-me-to-a-long-random-string
       ADMIN_PASSWORD: change-me-too
@@ -22,8 +67,6 @@ services:
       TURN_PASS: REPLACE_WITH_LONG_RANDOM_SECRET
       # 允许一机多控时打开（默认单控）
       ALLOW_MULTI_CONTROL: '1'
-    volumes:
-      - desk-data:/app/server/data
 
   coturn:
     image: coturn/coturn:4.6
@@ -36,4 +79,5 @@ services:
     command: ['-c', '/etc/coturn/turnserver.conf']
 
 volumes:
-  desk-data:
+  mysql-data:
+  redis-data:

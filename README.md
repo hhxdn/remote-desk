@@ -30,6 +30,8 @@
 | 安装包 | ✅ | `npm run build:mac` 产出 dmg（未签名，需自行 codesign） |
 | 后台管理 | ✅ | 概览、设备管理、连接审计、黑名单、强制断开 |
 | 心跳与掉线兜底 | ✅ | 25s 心跳 + 60s 巡检，断网也能判离线 |
+| MySQL / SQLite 双驱动 | ✅ | 默认 `node:sqlite` 开箱即跑；配 `MYSQL_HOST` 切 `mysql2` 连接池，仓储签名一致 |
+| Redis 状态 + 多实例 | ✅ | 配 `REDIS_URL` 即把设备态/房间态/失败计数放 Redis，并挂 Socket.IO Redis 适配器，多节点互通 |
 
 **尚未实现（明确不做假）**：硬件编码 / 4:4:4 色彩、虚拟显示器（需签名驱动）、安卓被控。
 前两项需要原生 C++/Swift 与虚拟显示驱动，第三项需要 Kotlin 无障碍服务，均超出 WebRTC+Electron 技术栈。
@@ -94,9 +96,15 @@ npm run dev          # 连接本地 7100
 ## 五、测试结果（当前仓库实测）
 
 ```bash
-npm run test:server   # 35/35 通过
-npm run test:e2e      # 36/36 通过（真实 Chrome + 真实 WebRTC）
+npm run test:server    # 35/35 通过（SQLite 模式）
+npm run test:mysql     # 35/35 通过（真实 MySQL 5.7，同一套用例切驱动重跑）
+npm run test:cluster   #  9/9 通过（两个节点 + 共享 MySQL + Redis，跨节点信令）
+npm run test:e2e       # 36/36 通过（真实 Chrome + 真实 WebRTC，SQLite 与 MySQL 两种模式各跑一遍都是 36/36）
 ```
+
+集群用例覆盖：被控端注册在节点 B、主控端从节点 A 查得到并连得上 → `room:start` 跨节点送达 →
+offer/answer 双向跨节点转发 → 心跳读到跨节点并发数 → 节点 A 后台看到跨节点在线设备 →
+离开通知跨节点送达 → 会话落库并带结束时间。
 
 端到端覆盖：设备注册 → 鉴权失败/成功 → 视频连通并爬升到 1280×720 → 鼠标/键盘/点击注入 →
 双向剪贴板 → 中文文本输入 → 文件传输 → 音频轨协商 → 编码策略切换 → 录制开关 → 一机多控并发与互不干扰 →
@@ -107,7 +115,13 @@ npm run test:e2e      # 36/36 通过（真实 Chrome + 真实 WebRTC）
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `PORT` | 7100 | 服务端口 |
-| `DB_FILE` | server/data/remote-desk.db | SQLite 路径 |
+| `DB_FILE` | server/data/remote-desk.db | SQLite 路径（SQLite 模式） |
+| `DB_DRIVER` | 自动 | `sqlite` / `mysql`；设了 `MYSQL_HOST` 自动取 `mysql` |
+| `MYSQL_HOST` / `MYSQL_PORT` | 空 / 3306 | 填了即切 MySQL |
+| `MYSQL_USER` / `MYSQL_PASSWORD` | root / 空 | MySQL 账号 |
+| `MYSQL_DATABASE` | remote_desk | 库名（表启动时自动建） |
+| `REDIS_URL` | 空 | 如 `redis://127.0.0.1:6379/0`；填了即启用 Redis 状态 + 多实例适配器 |
+| `NODE_ID` | 随机 node-xxxxxx | 多实例时用于区分节点 |
 | `JWT_SECRET` | dev 值 | **生产必须修改** |
 | `ADMIN_USER` / `ADMIN_PASSWORD` | admin / admin123 | 后台账号，**生产必须修改** |
 | `STUN_URL` | Google 公共 STUN | 生产建议换自建 |

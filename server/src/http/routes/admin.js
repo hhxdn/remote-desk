@@ -2,7 +2,7 @@
 // 仅管理端使用，被控端/主控端的实时通信全部走 Socket.IO
 import Router from '@koa/router';
 import { config } from '../../config.js';
-import { deviceRepo, sessionRepo, blacklistRepo } from '../../db.js';
+import { deviceRepo, sessionRepo, blacklistRepo } from '../../db/index.js';
 import { signToken, verifyToken } from '../../utils/crypto.js';
 import { getOnlineDeviceCodes, getRoomByAgent, closeRoomById } from '../../socket/hub.js';
 
@@ -35,9 +35,9 @@ adminRouter.post('/login', async (ctx) => {
 
 // 概览：设备总数、在线数、会话统计
 adminRouter.get('/overview', requireAdmin, async (ctx) => {
-  const devices = deviceRepo.list();
-  const online = getOnlineDeviceCodes();
-  const stats = sessionRepo.stats();
+  const devices = await deviceRepo.list();
+  const online = await getOnlineDeviceCodes();
+  const stats = await sessionRepo.stats();
   ctx.body = {
     ok: true,
     data: {
@@ -52,17 +52,21 @@ adminRouter.get('/overview', requireAdmin, async (ctx) => {
 
 // 设备列表：带在线状态与当前是否在远控
 adminRouter.get('/devices', requireAdmin, async (ctx) => {
-  const devices = deviceRepo.list().map((d) => ({
-    id: d.id,
-    code: d.code,
-    name: d.name,
-    platform: d.platform,
-    groupName: d.group_name,
-    online: !!d.online,
-    controlling: !!getRoomByAgent(d.code),
-    lastSeenAt: d.last_seen_at,
-    createdAt: d.created_at,
-  }));
+  const list = await deviceRepo.list();
+  const devices = [];
+  for (const d of list) {
+    devices.push({
+      id: d.id,
+      code: d.code,
+      name: d.name,
+      platform: d.platform,
+      groupName: d.group_name,
+      online: !!d.online,
+      controlling: !!(await getRoomByAgent(d.code)),
+      lastSeenAt: d.last_seen_at,
+      createdAt: d.created_at,
+    });
+  }
   ctx.body = { ok: true, data: devices };
 });
 
@@ -70,7 +74,7 @@ adminRouter.get('/devices', requireAdmin, async (ctx) => {
 adminRouter.patch('/devices/:id', requireAdmin, async (ctx) => {
   const id = Number(ctx.params.id);
   const { name, groupName } = ctx.request.body || {};
-  const updated = deviceRepo.updateMeta(id, { name, groupName });
+  const updated = await deviceRepo.updateMeta(id, { name, groupName });
   if (!updated) {
     ctx.status = 404;
     ctx.body = { ok: false, error: '设备不存在' };
@@ -81,30 +85,30 @@ adminRouter.patch('/devices/:id', requireAdmin, async (ctx) => {
 
 // 删除设备
 adminRouter.delete('/devices/:id', requireAdmin, async (ctx) => {
-  deviceRepo.remove(Number(ctx.params.id));
+  await deviceRepo.remove(Number(ctx.params.id));
   ctx.body = { ok: true };
 });
 
 // 强制断开某台设备的当前远控会话
 adminRouter.post('/devices/:code/kick', requireAdmin, async (ctx) => {
-  const room = getRoomByAgent(ctx.params.code);
+  const room = await getRoomByAgent(ctx.params.code);
   if (!room) {
     ctx.body = { ok: false, error: '该设备当前没有进行中的远控' };
     return;
   }
-  closeRoomById(room.roomId, 'admin-kick');
+  await closeRoomById(room.roomId, 'admin-kick');
   ctx.body = { ok: true };
 });
 
 // 连接记录
 adminRouter.get('/sessions', requireAdmin, async (ctx) => {
   const limit = Math.min(Number(ctx.query.limit || 100), 500);
-  ctx.body = { ok: true, data: sessionRepo.list(limit) };
+  ctx.body = { ok: true, data: await sessionRepo.list(limit) };
 });
 
 // 黑名单列表
 adminRouter.get('/blacklist', requireAdmin, async (ctx) => {
-  ctx.body = { ok: true, data: blacklistRepo.list() };
+  ctx.body = { ok: true, data: await blacklistRepo.list() };
 });
 
 // 新增黑名单
@@ -115,11 +119,11 @@ adminRouter.post('/blacklist', requireAdmin, async (ctx) => {
     ctx.body = { ok: false, error: 'ip 与 deviceId 至少提供一个' };
     return;
   }
-  ctx.body = { ok: true, data: blacklistRepo.add({ ip, deviceId, reason }) };
+  ctx.body = { ok: true, data: await blacklistRepo.add({ ip, deviceId, reason }) };
 });
 
 // 移除黑名单
 adminRouter.delete('/blacklist/:id', requireAdmin, async (ctx) => {
-  blacklistRepo.remove(Number(ctx.params.id));
+  await blacklistRepo.remove(Number(ctx.params.id));
   ctx.body = { ok: true };
 });

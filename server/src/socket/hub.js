@@ -1,7 +1,9 @@
 // 信令中心：设备注册、心跳、主控鉴权、SDP/ICE 转发、房间生命周期
 // 设计原则：媒体走 P2P，服务器只做信令与状态，绝不碰视频流
+// 状态统一走 state/store：单机是内存 Map，配 REDIS_URL 后是多实例共享的 Redis
 import { config } from '../config.js';
-import { deviceRepo, sessionRepo, blacklistRepo } from '../db.js';
+import { deviceRepo, sessionRepo, blacklistRepo } from '../db/index.js';
+import { getState } from '../state/store.js';
 import {
   hashPassword,
   verifyPassword,
@@ -13,11 +15,8 @@ import {
 } from '../utils/crypto.js';
 import { logger } from '../utils/logger.js';
 
-// 运行时状态（不落库：进程重启后由客户端重连恢复）
-const agentSockets = new Map(); // deviceCode -> socketId
-const rooms = new Map(); // roomId -> room 对象
-const agentRooms = new Map(); // deviceCode -> Set<roomId>（支持一机多控）
-const authFails = new Map(); // ip -> { count, firstAt }
+// 当前节点的 Socket.IO 命名空间引用：closeRoom 需要用它做跨节点定向投递
+let deskIo = null;
 
 // 对外暴露的 ICE 配置，客户端建连时使用
 function iceServers() {
@@ -42,48 +41,45 @@ function clientIp(socket) {
   return socket.handshake.address || '';
 }
 
-// 生成一个新的连接密码并落库，返回明文（仅此一次可见）
-function issuePassword(deviceId) {
+// 生成新的连接密码并落库，返回明文（仅此一次可见）
+async function issuePassword(deviceId) {
   const plain = generatePassword();
-  deviceRepo.updatePassword(deviceId, hashPassword(plain), Date.now() + config.passwordTtl * 1000);
+  await deviceRepo.updatePassword(deviceId, hashPassword(plain), Date.now() + config.passwordTtl * 1000);
   return plain;
 }
 
 // 结束房间：落会话、通知双方；被控端无剩余房间时才轮换密码
-function closeRoom(roomId, reason = 'leave') {
-  const room = rooms.get(roomId);
+async function closeRoom(roomId, reason = 'leave') {
+  const store = getState();
+  const room = await store.delRoom(roomId);
   if (!room) return;
-  rooms.delete(roomId);
 
-  // 从该设备的房间集合中摘除；集合空了才算彻底空闲
-  const set = agentRooms.get(room.agentCode);
-  let remaining = 0;
-  if (set) {
-    set.delete(roomId);
-    remaining = set.size;
-    if (remaining === 0) agentRooms.delete(room.agentCode);
-  }
+  const remaining = await store.roomCount(room.agentCode);
 
   // 收尾会话记录
-  sessionRepo.finish(room.sessionId, {
-    relay: room.relay,
-    fileCount: room.fileCount,
+  await sessionRepo.finish(room.sessionId, {
+    relay: !!room.relay,
+    fileCount: room.fileCount || 0,
   });
 
-  const io = room.io;
-  io.to(roomId).emit('peer:left', { roomId, reason });
+  // 定点通知两端：不依赖房间广播，天然支持跨节点
+  const io = deskIo;
+  const payload = { roomId, reason };
+  if (io) {
+    if (room.masterSocketId) io.to(room.masterSocketId).emit('peer:left', payload);
+    if (room.agentSocketId) io.to(room.agentSocketId).emit('peer:left', payload);
+  }
 
   // 只有所有主控都走了才换密码，避免多控并发时互相踢掉
   if (remaining === 0) {
-    const device = deviceRepo.findById(room.deviceId);
+    const device = await deviceRepo.findById(room.deviceId);
     if (device) {
-      const plain = issuePassword(device.id);
-      const agentSocketId = agentSockets.get(room.agentCode);
-      if (agentSocketId) io.to(agentSocketId).emit('agent:password', { password: plain });
+      const plain = await issuePassword(device.id);
+      const agentSocketId = await store.getAgent(room.agentCode);
+      if (io && agentSocketId) io.to(agentSocketId).emit('agent:password', { password: plain });
     }
   }
 
-  io.in(roomId).socketsLeave(roomId);
   logger.info(
     `房间结束 room=${roomId} 原因=${reason} 时长=${Math.round((Date.now() - room.createdAt) / 1000)}s 剩余会话=${remaining}`
   );
@@ -92,14 +88,16 @@ function closeRoom(roomId, reason = 'leave') {
 // 注册所有 socket 事件
 export function registerSocket(io) {
   const desk = io.of('/desk');
+  deskIo = desk;
 
   desk.on('connection', (socket) => {
     logger.debug('socket 连接', socket.id, clientIp(socket));
 
     // ---------- 被控端：注册 ----------
     // 带 token 表示是同一台设备重启后重连，可恢复设备身份
-    socket.on('agent:register', (payload, ack) => {
+    socket.on('agent:register', async (payload, ack) => {
       try {
+        const store = getState();
         const { token, name, platform } = payload || {};
         let device = null;
 
@@ -107,20 +105,19 @@ export function registerSocket(io) {
         if (token) {
           const decoded = verifyToken(token);
           if (decoded && decoded.role === 'agent' && decoded.deviceId) {
-            device = deviceRepo.findById(decoded.deviceId);
+            device = await deviceRepo.findById(decoded.deviceId);
           }
         }
 
         // 2) 没有身份则新建一台设备
         if (!device) {
           let code = generateDeviceCode();
-          // 极小概率重复，重试几次保证唯一
           let guard = 0;
-          while (deviceRepo.codeExists(code) && guard < 20) {
+          while ((await deviceRepo.codeExists(code)) && guard < 20) {
             code = generateDeviceCode();
             guard += 1;
           }
-          device = deviceRepo.insert({
+          device = await deviceRepo.insert({
             code,
             name: name || `未命名设备-${code.slice(-4)}`,
             platform: platform || 'unknown',
@@ -130,22 +127,21 @@ export function registerSocket(io) {
         }
 
         // 3) 每次注册都签发新密码（设备重启即换密码，降低泄露风险）
-        const plain = issuePassword(device.id);
-        // 4) 标记在线 + 记录 socket
-        deviceRepo.setOnline(device.id, true);
-        agentSockets.set(device.code, socket.id);
+        const plain = await issuePassword(device.id);
+        // 4) 标记在线 + 记录归属（Redis 下带 TTL，靠心跳续期）
+        await deviceRepo.setOnline(device.id, true);
+        await store.setAgent(device.code, socket.id);
 
-        // 同一设备重复注册时，踢掉旧连接，避免双开导致信令错乱
+        // 同一 socket 之前注册过别的设备，清掉旧记录
         const prev = socket.data.agentCode;
-        if (prev && prev !== device.code) agentSockets.delete(prev);
+        if (prev && prev !== device.code) await store.removeAgent(prev, socket.id);
 
         socket.data.role = 'agent';
         socket.data.agentCode = device.code;
         socket.data.deviceId = device.id;
 
-        // 如果设备名/平台有变化则更新
         if (name || platform) {
-          deviceRepo.updateMeta(device.id, { name: name || device.name });
+          await deviceRepo.updateMeta(device.id, { name: name || device.name });
         }
 
         const newToken = signToken(
@@ -170,44 +166,59 @@ export function registerSocket(io) {
     });
 
     // ---------- 被控端：心跳 ----------
-    socket.on('agent:heartbeat', (payload, ack) => {
+    socket.on('agent:heartbeat', async (payload, ack) => {
       const code = socket.data.agentCode;
       if (!code) return ack?.({ ok: false, error: '未注册' });
-      const device = deviceRepo.findByCode(code);
-      if (!device) return ack?.({ ok: false, error: '设备不存在' });
-      deviceRepo.touch(device.id);
-      const roomCount = agentRooms.get(code)?.size || 0;
-      ack?.({ ok: true, online: true, hasRoom: roomCount > 0, roomCount });
+      try {
+        const store = getState();
+        const device = await deviceRepo.findByCode(code);
+        if (!device) return ack?.({ ok: false, error: '设备不存在' });
+        await deviceRepo.touch(device.id);
+        // 续期；记录已过期（例如 Redis 抖动）则直接重建
+        const alive = await store.refreshAgent(code, socket.id);
+        if (!alive) await store.setAgent(code, socket.id);
+        const roomCount = await store.roomCount(code);
+        ack?.({ ok: true, online: true, hasRoom: roomCount > 0, roomCount });
+      } catch (err) {
+        logger.error('agent:heartbeat 失败', err);
+        ack?.({ ok: false, error: '心跳处理失败' });
+      }
     });
 
     // ---------- 被控端：主动刷新密码 ----------
-    socket.on('agent:rotate-password', (payload, ack) => {
+    socket.on('agent:rotate-password', async (payload, ack) => {
       const code = socket.data.agentCode;
       if (!code) return ack?.({ ok: false, error: '未注册' });
-      const device = deviceRepo.findByCode(code);
-      if (!device) return ack?.({ ok: false, error: '设备不存在' });
-      const plain = issuePassword(device.id);
-      ack?.({ ok: true, password: plain, passwordExpiresAt: Date.now() + config.passwordTtl * 1000 });
+      try {
+        const device = await deviceRepo.findByCode(code);
+        if (!device) return ack?.({ ok: false, error: '设备不存在' });
+        const plain = await issuePassword(device.id);
+        ack?.({ ok: true, password: plain, passwordExpiresAt: Date.now() + config.passwordTtl * 1000 });
+      } catch (err) {
+        logger.error('agent:rotate-password 失败', err);
+        ack?.({ ok: false, error: '刷新失败' });
+      }
     });
 
     // ---------- 主控端：连接设备 ----------
-    socket.on('master:connect', (payload, ack) => {
+    socket.on('master:connect', async (payload, ack) => {
       try {
+        const store = getState();
         const { code, password } = payload || {};
         const ip = clientIp(socket);
         const ua = socket.handshake.headers['user-agent'] || '';
 
-        // 防爆破：同 IP 连续失败过多则暂时拒绝
-        const fail = authFails.get(ip);
-        if (fail && fail.count >= config.authFailLimit && Date.now() - fail.firstAt < config.authFailWindow) {
+        // 防爆破：同 IP 连续失败过多则暂时拒绝（Redis 下是全局计数）
+        const failCount = await store.getFail(ip, config.authFailWindow);
+        if (failCount >= config.authFailLimit) {
           return ack?.({ ok: false, error: '尝试次数过多，请稍后再试' });
         }
 
-        const device = deviceRepo.findByCode(code);
+        const device = await deviceRepo.findByCode(code);
         if (!device) return ack?.({ ok: false, error: '设备不存在或设备码错误' });
 
         // 黑名单校验
-        if (blacklistRepo.isBlocked({ ip, deviceId: device.id })) {
+        if (await blacklistRepo.isBlocked({ ip, deviceId: device.id })) {
           return ack?.({ ok: false, error: '已被禁止连接' });
         }
 
@@ -218,37 +229,29 @@ export function registerSocket(io) {
 
         // 密码校验
         if (!verifyPassword(password, device.password_hash)) {
-          const rec = authFails.get(ip) || { count: 0, firstAt: Date.now() };
-          rec.count += 1;
-          if (Date.now() - rec.firstAt > config.authFailWindow) {
-            rec.count = 1;
-            rec.firstAt = Date.now();
-          }
-          authFails.set(ip, rec);
+          await store.hitFail(ip, config.authFailWindow);
           return ack?.({ ok: false, error: '连接密码错误' });
         }
-        authFails.delete(ip);
+        await store.clearFail(ip);
 
-        // 单控模式：设备已被控制则拒绝；开启多控则允许多个主控同时接入
-        const existing = agentRooms.get(device.code);
-        const roomCount = existing ? existing.size : 0;
+        // 单控 / 多控判定
+        const roomCount = await store.roomCount(device.code);
         if (!config.allowMultiControl && roomCount > 0) {
           return ack?.({ ok: false, error: '该设备正在被其它主控端控制' });
         }
-        // 多控模式下也要有上限，避免单设备被无限挂载
         if (roomCount >= config.maxRoomsPerAgent) {
           return ack?.({ ok: false, error: '该设备并发连接数已达上限' });
         }
 
-        // 被控端必须在线
-        const agentSocketId = agentSockets.get(device.code);
+        // 被控端必须在线（Redis 下可跨节点查到）
+        const agentSocketId = await store.getAgent(device.code);
         if (!agentSocketId) {
           return ack?.({ ok: false, error: '被控端不在线，请确认对方客户端已启动' });
         }
 
         // 建房间
         const roomId = generateRoomId();
-        const sessionId = sessionRepo.start({
+        const sessionId = await sessionRepo.start({
           roomId,
           deviceId: device.id,
           deviceCode: device.code,
@@ -258,7 +261,6 @@ export function registerSocket(io) {
 
         const room = {
           roomId,
-          io: desk,
           agentCode: device.code,
           agentSocketId,
           masterSocketId: socket.id,
@@ -268,33 +270,21 @@ export function registerSocket(io) {
           relay: false,
           fileCount: 0,
         };
-        rooms.set(roomId, room);
-        if (!agentRooms.has(device.code)) agentRooms.set(device.code, new Set());
-        agentRooms.get(device.code).add(roomId);
+        await store.putRoom(room);
 
         socket.data.role = 'master';
         socket.data.roomId = roomId;
         socket.join(roomId);
-        // 被控端也加入同一个 socket.io 房间，便于后续广播
-        const agentSocket = desk.sockets.get(agentSocketId);
-        agentSocket?.join(roomId);
 
-        // 通知被控端有人连入（用于弹出提示条）
-        desk.to(agentSocketId).emit('room:start', {
-          roomId,
-          master: { ip, ua },
-        });
+        // 通知被控端有人连入（定向投递，跨节点由 adapter 负责）
+        desk.to(agentSocketId).emit('room:start', { roomId, master: { ip, ua } });
 
         ack?.({
           ok: true,
           roomId,
           sessionId,
           iceServers: iceServers(),
-          peer: {
-            code: device.code,
-            name: device.name,
-            platform: device.platform,
-          },
+          peer: { code: device.code, name: device.name, platform: device.platform },
         });
         logger.info(`主控连接成功 code=${device.code} room=${roomId} ip=${ip}`);
       } catch (err) {
@@ -304,111 +294,139 @@ export function registerSocket(io) {
     });
 
     // ---------- 双向：SDP / ICE 转发 ----------
-    socket.on('rtc:signal', (payload) => {
-      const { roomId, type, data } = payload || {};
-      const room = rooms.get(roomId);
-      if (!room) return;
-      // 校验发起方确实属于该房间，防止越权投递
-      if (socket.id !== room.masterSocketId && socket.id !== room.agentSocketId) return;
+    socket.on('rtc:signal', async (payload) => {
+      try {
+        const store = getState();
+        const { roomId, type, data } = payload || {};
+        const room = await store.getRoom(roomId);
+        if (!room) return;
+        // 校验发起方确实属于该房间，防止越权投递
+        if (socket.id !== room.masterSocketId && socket.id !== room.agentSocketId) return;
 
-      const targetId = socket.id === room.masterSocketId ? room.agentSocketId : room.masterSocketId;
-      logger.debug(`转发信令 ${type} room=${roomId} from=${socket.id.slice(0, 6)} to=${targetId.slice(0, 6)}`);
-      desk.to(targetId).emit('rtc:signal', { roomId, type, data, from: socket.id });
+        const targetId = socket.id === room.masterSocketId ? room.agentSocketId : room.masterSocketId;
+        logger.debug(`转发信令 ${type} room=${roomId} from=${socket.id.slice(0, 6)} to=${String(targetId).slice(0, 6)}`);
+        desk.to(targetId).emit('rtc:signal', { roomId, type, data, from: socket.id });
 
-      // 记录是否走中继（候选类型为 relay 时标记）
-      if (type === 'candidate' && typeof data?.candidate === 'string' && data.candidate.includes(' typ relay ')) {
-        room.relay = true;
+        // 记录是否走中继（候选类型为 relay 时标记）
+        if (type === 'candidate' && typeof data?.candidate === 'string' && data.candidate.includes(' typ relay ')) {
+          await store.updateRoom(roomId, { relay: true });
+        }
+      } catch (err) {
+        logger.error('rtc:signal 失败', err);
       }
     });
 
     // ---------- 双向：控制指令降级通道 ----------
     // DataChannel 建不起来时，主控可改走服务器转发键鼠（延迟略高但可用）
-    socket.on('ctrl:relay', (payload) => {
-      const { roomId, event } = payload || {};
-      const room = rooms.get(roomId);
-      if (!room) return;
-      const targetId = socket.id === room.masterSocketId ? room.agentSocketId : room.masterSocketId;
-      desk.to(targetId).emit('ctrl:relay', { roomId, event });
+    socket.on('ctrl:relay', async (payload) => {
+      try {
+        const store = getState();
+        const { roomId, event } = payload || {};
+        const room = await store.getRoom(roomId);
+        if (!room) return;
+        const targetId = socket.id === room.masterSocketId ? room.agentSocketId : room.masterSocketId;
+        desk.to(targetId).emit('ctrl:relay', { roomId, event });
+      } catch (err) {
+        logger.error('ctrl:relay 失败', err);
+      }
     });
 
     // ---------- 主控端：文件传输计数（用于审计） ----------
-    socket.on('file:transferred', (payload) => {
-      const { roomId, count } = payload || {};
-      const room = rooms.get(roomId);
-      if (room) room.fileCount += Number(count || 0);
+    socket.on('file:transferred', async (payload) => {
+      try {
+        const { roomId, count } = payload || {};
+        const store = getState();
+        const room = await store.getRoom(roomId);
+        if (room) await store.updateRoom(roomId, { fileCount: (room.fileCount || 0) + Number(count || 0) });
+      } catch (err) {
+        logger.error('file:transferred 失败', err);
+      }
     });
 
     // ---------- 主动离开 ----------
-    socket.on('room:leave', (payload) => {
+    socket.on('room:leave', async (payload) => {
       const roomId = payload?.roomId || socket.data.roomId;
-      if (roomId) closeRoom(roomId, 'master-leave');
+      if (roomId) await closeRoom(roomId, 'master-leave');
     });
 
     // ---------- 断线处理 ----------
-    socket.on('disconnect', (reason) => {
-      const { role, agentCode, roomId } = socket.data;
+    socket.on('disconnect', async (reason) => {
+      try {
+        const store = getState();
+        const { role, agentCode, roomId } = socket.data;
 
-      if (role === 'agent' && agentCode) {
-        // 只有当前 socket 才是该设备的活跃连接时才处理，避免踢旧连接时误置离线
-        if (agentSockets.get(agentCode) === socket.id) {
-          agentSockets.delete(agentCode);
-          const device = deviceRepo.findByCode(agentCode);
-          if (device) deviceRepo.setOnline(device.id, false);
-          // 该设备的所有房间一并结束
-          const set = agentRooms.get(agentCode);
-          for (const rid of [...(set || [])]) closeRoom(rid, 'agent-offline');
-          logger.info(`被控端离线 code=${agentCode} 原因=${reason}`);
+        if (role === 'agent' && agentCode) {
+          // 只有归属者是当前 socket 才置离线，避免踢旧连接时误伤新连接
+          const owned = await store.removeAgent(agentCode, socket.id);
+          if (owned) {
+            const device = await deviceRepo.findByCode(agentCode);
+            if (device) await deviceRepo.setOnline(device.id, false);
+            for (const rid of await store.roomsOfAgent(agentCode)) {
+              await closeRoom(rid, 'agent-offline');
+            }
+            logger.info(`被控端离线 code=${agentCode} 原因=${reason}`);
+          }
         }
-      }
 
-      if (role === 'master') {
-        if (roomId && rooms.has(roomId)) closeRoom(roomId, 'master-offline');
+        if (role === 'master' && roomId) {
+          await closeRoom(roomId, 'master-offline');
+        }
+      } catch (err) {
+        logger.error('disconnect 处理失败', err);
       }
     });
   });
 
   // ---------- 心跳超时巡检 ----------
   // 断网时 disconnect 不一定及时触发，靠巡检兜底
-  const timer = setInterval(() => {
-    const now = Date.now();
-    for (const [code, socketId] of agentSockets) {
-      const device = deviceRepo.findByCode(code);
-      if (!device) continue;
-      if (now - (device.last_seen_at || 0) > config.heartbeatTimeout) {
-        const sock = desk.sockets.get(socketId);
-        // 先断开 socket，让统一的下线逻辑生效
-        if (sock) sock.disconnect(true);
-        else {
-          agentSockets.delete(code);
-          deviceRepo.setOnline(device.id, false);
+  const timer = setInterval(async () => {
+    try {
+      const store = getState();
+      const now = Date.now();
+      for (const code of await store.onlineCodes()) {
+        const socketId = await store.getAgent(code);
+        if (!socketId) continue;
+        const device = await deviceRepo.findByCode(code);
+        if (!device) continue;
+        if (now - (device.last_seen_at || 0) > config.heartbeatTimeout) {
+          const sock = desk.sockets.get(socketId);
+          // 在本节点就先断开，让统一的下线逻辑生效；不在本节点则直接清状态
+          if (sock) sock.disconnect(true);
+          else {
+            await store.removeAgent(code, socketId);
+            await deviceRepo.setOnline(device.id, false);
+            for (const rid of await store.roomsOfAgent(code)) await closeRoom(rid, 'agent-timeout');
+          }
         }
       }
+    } catch (err) {
+      logger.error('心跳巡检失败', err);
     }
   }, config.sweepInterval);
 
-  // 进程退出时清理定时器
   desk.on('close', () => clearInterval(timer));
 
   return desk;
 }
 
 // 供 HTTP 层查询在线设备
-export function getOnlineDeviceCodes() {
-  return [...agentSockets.keys()];
+export async function getOnlineDeviceCodes() {
+  return getState().onlineCodes();
 }
 
 // 供 HTTP 层判断设备是否在房间中（多控时返回第一路）
-export function getRoomByAgent(code) {
-  const set = agentRooms.get(code);
-  if (!set || set.size === 0) return null;
-  return rooms.get([...set][0]) || null;
+export async function getRoomByAgent(code) {
+  const store = getState();
+  const ids = await store.roomsOfAgent(code);
+  if (!ids.length) return null;
+  return store.getRoom(ids[0]);
 }
 
 // 供 HTTP 层统计某设备的并发会话数
-export function getRoomCountByAgent(code) {
-  return agentRooms.get(code)?.size || 0;
+export async function getRoomCountByAgent(code) {
+  return getState().roomCount(code);
 }
 
-export function closeRoomById(roomId, reason = 'admin-kick') {
-  closeRoom(roomId, reason);
+export async function closeRoomById(roomId, reason = 'admin-kick') {
+  await closeRoom(roomId, reason);
 }

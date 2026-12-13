@@ -11,8 +11,24 @@ export const config = {
   port: Number(process.env.PORT || 7100),
   // 监听地址，0.0.0.0 便于局域网内其它设备访问
   host: process.env.HOST || '0.0.0.0',
+  // 数据库驱动：sqlite（默认，零依赖）| mysql
+  dbDriver: (
+    process.env.DB_DRIVER || (process.env.MYSQL_HOST ? 'mysql' : 'sqlite')
+  ).toLowerCase(),
   // SQLite 数据库文件位置
   dbFile: process.env.DB_FILE || path.join(ROOT, 'data', 'remote-desk.db'),
+  // MySQL 连接参数（DB_DRIVER=mysql 时生效）
+  mysql: {
+    host: process.env.MYSQL_HOST || '127.0.0.1',
+    port: Number(process.env.MYSQL_PORT || 3306),
+    user: process.env.MYSQL_USER || 'root',
+    password: process.env.MYSQL_PASSWORD || '',
+    database: process.env.MYSQL_DATABASE || 'remote_desk',
+  },
+  // Redis 连接串：配置后启用多实例共享状态与跨节点信令
+  redisUrl: process.env.REDIS_URL || '',
+  // 实例标识：多节点部署时用于区分房间归属，默认随机
+  nodeId: process.env.NODE_ID || `node-${Math.random().toString(36).slice(2, 8)}`,
   // 签名密钥：生产必须通过环境变量覆盖
   jwtSecret: process.env.JWT_SECRET || 'remote-desk-dev-secret-change-me',
   // 设备 token / 管理端 token 有效期（秒）
