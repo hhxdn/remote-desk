@@ -53,7 +53,7 @@ npm run build:win  # 打 nsis（需在 Windows 或 wine 环境）
 
 安装包随 release 发布，两个平台都有：
 
-- https://gitee.com/hhxdn/remote-desk/releases/download/v1.0.0/RemoteDesk-1.0.0.dmg
-- https://github.com/hhxdn/remote-desk/releases/download/v1.0.0/RemoteDesk-1.0.0.dmg
+- https://gitee.com/hhxdn/remote-desk/releases/download/v1.1.0/RemoteDesk-1.1.0.dmg
+- https://github.com/hhxdn/remote-desk/releases/download/v1.1.0/RemoteDesk-1.1.0.dmg
 
 Gitee 单附件上限 100MB，所以 `build.dmg.format` 固定为 `UDBZ`（bzip2），默认 UDZO 会到 103MB 传不上去。

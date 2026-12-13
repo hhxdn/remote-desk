@@ -10,8 +10,8 @@
 
 | 平台 | 仓库 | 安装包 |
 |---|---|---|
-| Gitee | https://gitee.com/hhxdn/remote-desk | [RemoteDesk-1.0.0.dmg](https://gitee.com/hhxdn/remote-desk/releases/download/v1.0.0/RemoteDesk-1.0.0.dmg) |
-| GitHub | https://github.com/hhxdn/remote-desk | [RemoteDesk-1.0.0.dmg](https://github.com/hhxdn/remote-desk/releases/download/v1.0.0/RemoteDesk-1.0.0.dmg) |
+| Gitee | https://gitee.com/hhxdn/remote-desk | [RemoteDesk-1.1.0.dmg](https://gitee.com/hhxdn/remote-desk/releases/download/v1.1.0/RemoteDesk-1.1.0.dmg) |
+| GitHub | https://github.com/hhxdn/remote-desk | [RemoteDesk-1.1.0.dmg](https://github.com/hhxdn/remote-desk/releases/download/v1.1.0/RemoteDesk-1.1.0.dmg) |
 
 ## 一、能力清单（均为已实现）
 
@@ -35,6 +35,7 @@
 | 屏幕墙 + 单控 | ✅ | 多路并行观看，单控某一路不新建连接 |
 | 无人值守 | ✅ | 自动选主屏、开机自启、关闭窗口不退出 |
 | 安装包 | ✅ | `npm run build:mac` 产出 dmg（UDBZ 压缩 93MB，未签名，需自行 codesign） |
+| 断线自愈 / 诊断 / 自动降档 | ✅ | 1.1.0 新增，见 `CHANGELOG.md` |
 | 后台管理 | ✅ | 概览、设备管理、连接审计、黑名单、强制断开 |
 | 心跳与掉线兜底 | ✅ | 25s 心跳 + 60s 巡检，断网也能判离线 |
 | 断线自愈 | ✅ | 断线等 3 秒，仍不通就用 ICE 重启重新打洞，最多 3 次，不重建会话 |
