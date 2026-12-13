@@ -1,31 +1,114 @@
 # remote-desk
 
-参考 [billd-desk](https://github.com/galaxy-s10/billd-desk)（Vue3 + WebRTC + Node.js + Flutter 的远程桌面/游戏串流项目）自研的
-**WebRTC 远程控制系统**：Web 主控端 + 桌面被控端（Windows / macOS）。
+自研的 **WebRTC 远程控制系统**（Web 主控 + Web/桌面被控），架构参考 [billd-desk](https://github.com/galaxy-s10/billd-desk)，
+代码全部自写，不依赖其 0.x 版本。
 
-> 定位：私有化部署、可控可审计的轻量远控。不追求 4:4:4 60FPS 游戏串流，先做「1080p30 + 键鼠 + 剪贴板 + 文件传输 + 设备管理」的可用闭环。
+已实现并可运行：设备码 + 一次性密码鉴权、P2P/中继自适应、键鼠控制、剪贴板、文件传输、录制、隐私屏、屏幕墙、无人值守、后台审计。
 
-## 目录结构
+## 一、能力清单（均为已实现）
+
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| Web 主控 → Web 被控 | ✅ | 浏览器共享屏幕，主控端可直接操作 |
+| Web 主控 → 桌面被控 | ✅ | Electron 客户端，系统级键鼠注入 |
+| 设备码 + 一次性密码 | ✅ | 每次连接结束自动轮换，旧密码立即失效 |
+| SDP / ICE 信令 | ✅ | Socket.IO 转发，房间隔离，越权投递拦截 |
+| P2P 优先 + TURN 兜底 | ✅ | 候选类型自动识别是否走中继并记入审计 |
+| 键鼠控制 | ✅ | 归一化坐标，兼容多屏 / DPI 缩放 |
+| 剪贴板同步 | ✅ | 主控 → 被控文本 |
+| 文件传输 | ✅ | DataChannel 分片 + 背压控制，桌面端直接落盘 |
+| 本地录制 | ✅ | MediaRecorder 导出 WebM |
+| 隐私屏 | ✅ | Electron `setContentProtection`，窗口不进采集画面 |
+| 屏幕墙 + 单控 | ✅ | 多路并行观看，单控某一路不新建连接 |
+| 无人值守 | ✅ | 自动选主屏、开机自启、关闭窗口不退出 |
+| 后台管理 | ✅ | 概览、设备管理、连接审计、黑名单、强制断开 |
+| 心跳与掉线兜底 | ✅ | 25s 心跳 + 60s 巡检，断网也能判离线 |
+
+**尚未实现（明确不做假）**：硬件编码 / 4:4:4 / 60fps 串流、虚拟显示器、安卓被控、多主控同时控一台。
+这几项分别需要原生 C++/Swift、虚拟显示驱动、Kotlin 无障碍服务与 SFU，不在本期范围。
+
+## 二、目录结构
 
 ```
 remote-desk/
-├── docs/
-│   ├── 可行性分析.md      # 能不能做、难点在哪、工作量评估
-│   └── 架构设计.md        # 信令 / 媒体 / 注入 / 安全 的分层设计
-├── server/               # 信令 + 设备/账号 API（Koa2 + Socket.IO + MySQL）
-├── web/                  # 主控端 & Web 被控端（Vue3 + Vite + TS + WebRTC）
-├── desktop/              # Electron 桌面被控端（采集 + 键鼠注入 + 托盘/开机自启）
-└── turn/                 # coturn（STUN/TURN）配置与 docker-compose
+├── server/            # 信令 + 设备/审计 API（Koa2 + Socket.IO + node:sqlite，零原生依赖）
+│   ├── src/socket/hub.js      # 信令核心：注册/心跳/鉴权/房间/转发
+│   ├── src/http/routes/admin.js
+│   └── test/signaling.test.js # 25 项信令自测
+├── web/               # Vue3 + Vite 前端
+│   ├── src/views/Home.vue     # 主控入口
+│   ├── src/views/Control.vue  # 远控画面 + 工具栏
+│   ├── src/views/Host.vue     # 被控端
+│   ├── src/views/Wall.vue     # 屏幕墙
+│   ├── src/views/Admin.vue    # 后台
+│   ├── src/rtc/master.ts      # 主控端 WebRTC 会话
+│   ├── src/rtc/host.ts        # 被控端 WebRTC 会话
+│   ├── src/rtc/input.ts       # 输入采集与归一化
+│   └── test/e2e.mjs           # 23 项真实 Chrome 端到端测试
+├── desktop/           # Electron 被控端
+│   ├── main.js                # 注入/隐私屏/托盘/自启/自动选屏
+│   └── test/smoke.js
+├── turn/              # coturn 配置
+└── docs/              # 可行性分析 / 架构设计 / 开源版改造方案 / 部署运维
 ```
 
-## 快速判断
+## 三、快速开始
 
-| 能力 | 可行性 | 说明 |
+前置：Node ≥ 22.5（用到内置 `node:sqlite`）。
+
+```bash
+# 1. 服务端
+cd server && npm install && npm start
+# 默认 http://0.0.0.0:7100，数据落在 server/data/remote-desk.db
+
+# 2. 前端（开发模式，代理到 7100）
+cd web && npm install && npm run dev
+# 打开 http://localhost:5173
+```
+
+生产部署只需两步：`cd web && npm run build`，然后重启服务端——它会自动托管 `web/dist`，单进程即可对外服务。
+
+桌面被控端：
+
+```bash
+cd desktop && npm install
+npm run dev          # 连接本地 7100
+```
+
+打包：`npm run build:mac` / `npm run build:win`。macOS 正式分发需要 codesign + notarize，否则每次更新都要用户重新授权屏幕录制。
+
+## 四、怎么用
+
+1. 被控机打开 `/host`，页面显示 9 位设备码与 6 位密码，点「开始共享屏幕」。
+2. 主控机打开首页，输入设备码 + 密码，进入控制页。
+3. 控制页可切换码率档位、全屏、同步剪贴板、发文件、录制、开隐私屏。
+4. 后台 `/admin`（默认 `admin` / `admin123`）可看设备在线状态、连接明细、拉黑与强制断开。
+
+## 五、测试结果（当前仓库实测）
+
+```bash
+cd server && npm test        # 25/25 通过
+cd web && node test/e2e.mjs  # 23/23 通过（真实 Chrome + 真实 WebRTC）
+```
+
+端到端覆盖：设备注册 → 鉴权失败/成功 → 视频连通并爬升到 1280×720 → 鼠标/键盘/点击注入 →
+会话落库 → 断开与密码轮换 → 屏幕墙两路并发 → 后台 UI 渲染。
+
+## 六、配置
+
+| 环境变量 | 默认 | 说明 |
 |---|---|---|
-| Web 看/控 Web 屏幕 | 高 | 纯浏览器标准 API（getDisplayMedia + RTCDataChannel） |
-| Web 控 Windows/macOS | 中高 | 需 Electron 原生采集与输入注入，macOS 需签名+授权 |
-| Web 控 Android | 低 | MediaProjection + AccessibilityService，工作量最大 |
-| 跨公网直连 | 中 | 必须自建 coturn，否则对称 NAT 下连不通 |
-| 60FPS 硬编游戏串流 | 低 | 浏览器 WebRTC 无法指定硬编/4:4:4，需原生 C++/Swift |
+| `PORT` | 7100 | 服务端口 |
+| `DB_FILE` | server/data/remote-desk.db | SQLite 路径 |
+| `JWT_SECRET` | dev 值 | **生产必须修改** |
+| `ADMIN_USER` / `ADMIN_PASSWORD` | admin / admin123 | 后台账号，**生产必须修改** |
+| `STUN_URL` | Google 公共 STUN | 生产建议换自建 |
+| `TURN_URL` / `TURN_USER` / `TURN_PASS` | 空 | 配了才会下发 TURN，跨网连不通时必填 |
+| `ALLOW_MULTI_CONTROL` | 空 | 设为 1 允许一机多主控 |
 
-详见 `docs/可行性分析.md`。
+## 七、与 billd-desk 的关系
+
+参考其「信令服务 + WebRTC P2P + 原生注入」的架构，但没有复用其代码：
+它的开源版是 0.x 且服务端落后客户端 17 个月、文件传输依赖七牛云、服务地址硬编码。
+本项目把这些点全部重写：零第三方云依赖、地址可配、协议自带版本与越权校验。
+详见 `docs/开源版改造方案.md`。

@@ -1,0 +1,5 @@
+{
+  "serverUrl": "http://127.0.0.1:7100",
+  "autoStart": false,
+  "startMinimized": false
+}

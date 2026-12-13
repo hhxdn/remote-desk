@@ -10,5 +10,11 @@ release/
 .vscode/*
 !.vscode/extensions.json
 
+# 运行时数据
+server/data/
+*.db
+*.db-wal
+*.db-shm
+
 # 上游参考仓库（仅本地核对用，不入库）
 upstream/

@@ -1,0 +1,36 @@
+{
+  "name": "remote-desk-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "remote-desk 桌面被控端：系统级键鼠注入、隐私屏、托盘、无人值守",
+  "main": "main.js",
+  "scripts": {
+    "dev": "cross-env RD_SERVER=http://127.0.0.1:7100 electron .",
+    "start": "electron .",
+    "build:mac": "electron-builder --mac",
+    "build:win": "electron-builder --win"
+  },
+  "dependencies": {
+    "@nut-tree-fork/nut-js": "^4.2.2"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.remotedesk.client",
+    "productName": "RemoteDesk",
+    "files": ["main.js", "preload.js", "privacy.html", "config.json"],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "target": ["dmg", "zip"],
+      "extendInfo": {
+        "NSScreenCaptureDescription": "RemoteDesk 需要录制屏幕以提供远程协助",
+        "NSAccessibilityUsageDescription": "RemoteDesk 需要辅助功能权限以模拟键盘鼠标"
+      }
+    },
+    "win": { "target": ["nsis"] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}

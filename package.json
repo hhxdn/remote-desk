@@ -1,0 +1,14 @@
+{
+  "name": "remote-desk",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WebRTC 远程控制系统：Web 主控 + Web/桌面被控",
+  "scripts": {
+    "start": "node server/src/index.js",
+    "dev:web": "npm --prefix web run dev",
+    "build": "npm --prefix web run build",
+    "test:server": "node server/test/signaling.test.js",
+    "test:e2e": "node web/test/e2e.mjs",
+    "test": "npm run test:server && npm run test:e2e"
+  }
+}
