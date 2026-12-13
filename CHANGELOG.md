@@ -1,5 +1,26 @@
 # 更新日志
 
+## 1.2.0（2026-12-13）
+
+### 中继（TURN）从"配置通了"到"真跑通了"
+
+- 之前只验证到「凭证算法与 coturn 规范一致 + 服务端正确下发」，**没有做过真实中继测试**。本版把这一层补齐：
+  本机装 coturn 4.19.2（macOS 13 上 Docker Desktop 4.79 要求系统 14.0，装不上，改用 brew 二进制），
+  `turnutils_uclient` 实测 `allocate` 成功、拿到 relay 地址 127.0.0.1:49262、20 发 20 收 0 丢包。
+- **强制中继开关**：主控与被控统一走 `web/src/rtc/config.ts`，支持 `?relay=1` 或
+  `localStorage['rd:force_relay']='1'` 把 `iceTransportPolicy` 收窄为 `relay`，只保留 TURN 候选，
+  用于排障和验证中继链路。控制页工具栏会显示黄色「强制中继」标记，避免被误当成网络变差。
+- **中继端到端用例**：`RD_RELAY=1 node web/test/e2e.mjs` 让真实 Chrome 两端只走中继跑完整流程，
+  新增断言「强制中继下判定为中继」「界面标记强制中继」。实测 44 项全通过（SQLite 与 MySQL 各一遍）。
+- 新增 `npm run test:relay` 一键入口。
+
+### 文档与实现细节
+
+- `docs/TURN配置.md` 新增第 11 节：macOS 无 Docker 用 coturn 二进制的完整步骤，以及两个实测踩到的坑——
+  本机测试必须 `allow-loopback-peers`（否则 ChannelBind 一直 403，看着像凭证错），
+  以及配置文件末行必须有换行（否则会和下一项粘成 `verboseallow-loopback-peers`，coturn 只报 Bad configuration format）。
+- 修正 E2E 会话审计断言：改为按设备码过滤本次会话，MySQL 模式下库复用不再把总数顶大。
+
 ## 1.1.0（2026-12-13）
 
 ### 连接稳定性

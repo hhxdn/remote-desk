@@ -1,9 +1,12 @@
 // 被控端 WebRTC 会话：采集屏幕、应答 offer、执行键鼠、接收文件
 import { getSocket } from '../socket';
 import type { InputEvent } from '../types';
+import { rtcConfig } from './config';
 
 export interface HostOptions {
   iceServers: RTCIceServer[];
+  // 强制走中继（排障/中继链路验证），不传则按 URL 与 localStorage 判断
+  forceRelay?: boolean;
   onState?: (state: RTCPeerConnectionState) => void;
   // 收到主控端传来的文件
   onFile?: (name: string, buffer: ArrayBuffer) => void;
@@ -23,7 +26,7 @@ export class HostSession {
   private inputDc?: RTCDataChannel;
 
   constructor(private opts: HostOptions) {
-    this.pc = new RTCPeerConnection({ iceServers: opts.iceServers });
+    this.pc = new RTCPeerConnection(rtcConfig(opts.iceServers, opts.forceRelay));
 
     this.pc.onicecandidate = (e) => {
       if (!e.candidate) return;

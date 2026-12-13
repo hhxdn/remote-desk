@@ -1,6 +1,6 @@
 {
   "name": "remote-desk",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "WebRTC 远程控制系统：Web 主控 + Web/桌面被控",
   "scripts": {
@@ -13,6 +13,7 @@
     "test:mysql": "npm --prefix server run test:mysql",
     "test:cluster": "npm --prefix server run test:cluster",
     "test:all": "npm run test:server && npm run test:mysql && npm run test:cluster && npm run test:turn",
-    "test:turn": "npm --prefix server run test:turn"
+    "test:turn": "npm --prefix server run test:turn",
+    "test:relay": "RD_RELAY=1 node web/test/e2e.mjs"
   }
 }

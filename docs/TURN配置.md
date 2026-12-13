@@ -180,4 +180,90 @@ brew install coturn && turnserver -c ./turn/turnserver.conf
 - `TURN_SECRET` 与静态账号同时配置时优先 REST 模式
 - `STUN_URL=''` 显式置空时不再塞默认 STUN
 
-没验证的部分说清楚：本机既没有 Docker 也没有 coturn 二进制，所以**没有做过真实的中继打洞测试**，验证到「凭证算法与 coturn 规范一致 + 服务端正确下发」这一层。要在真机上确认端到端，按第 4 节的 Trickle ICE 走一遍，出现 `typ relay` 就算通。
+这一段原来写的是「本机没有 Docker 也没有 coturn，所以没做真实中继测试」。1.2.0 起这句话作废：本机已经用 `brew install coturn` 装了 coturn 4.19.2，并且**真跑通了中继数据面**，证据见下一节。
+
+## 11. 本机跑通真实中继（macOS，不用 Docker）
+
+macOS 13 上 Docker Desktop 4.79 要求系统 14.0，装不上；Docker 官方下载域名在本机也不通。所以本地中继验证改成直接装 coturn 二进制，效果等价（都是同一份 coturn）。
+
+```bash
+# 1. 装 coturn（没有 brew 时，便携版装到用户目录即可，不需要 sudo）
+curl -sL https://github.com/Homebrew/brew/tarball/main | tar xz -C ~/homebrew --strip 1
+export PATH="$HOME/homebrew/bin:$PATH"
+brew install coturn        # 依赖 icu4c/libevent 会现编译，首次约 20 分钟
+
+# 2. 写一份只监听回环的测试配置
+cat > /tmp/rd-turn.conf <<'EOF'
+listening-port=3478
+listening-ip=127.0.0.1
+relay-ip=127.0.0.1
+external-ip=127.0.0.1
+use-auth-secret
+static-auth-secret=rd-local-secret
+realm=remote-desk.local
+fingerprint
+min-port=49200
+max-port=49299
+no-tls
+no-dtls
+no-cli
+no-multicast-peers
+allow-loopback-peers
+simple-log
+verbose
+EOF
+
+# 3. 起服务
+turnserver -c /tmp/rd-turn.conf
+```
+
+两个坑记一下：
+
+- **必须 `allow-loopback-peers`**：本机客户端和对端都是 127.0.0.1，不放开会一直 `CreatePermission/ChannelBind 403`，看着像凭证错了，其实是策略拒了回环对端。
+- **配置文件最后一行要有换行**：少一个换行会和下一条选项粘成 `verboseallow-loopback-peers`，coturn 只报 `Bad configuration format`，不会告诉你少个换行。
+
+### 11.1 先用 coturn 自带客户端验凭证
+
+```bash
+# 用项目里的 turn.js 生成 REST 临时凭证，再喂给 turnutils_uclient
+cd server && eval $(node -e "
+import('./src/utils/turn.js').then(m => {
+  const s = m.buildIceServers({ TURN_SECRET:'rd-local-secret', TURN_URLS:'turn:127.0.0.1:3478', STUN_URLS:'' }, 'probe')[0];
+  console.log('U=\"'+s.username+'\"; P=\"'+s.credential+'\"');
+});")
+turnutils_uclient -y -u "$U" -w "$P" -p 3478 127.0.0.1
+```
+
+实测输出（本机 2026-12-13）：
+
+```
+allocate response received: success
+IPv4. Received relay addr: 127.0.0.1:49262
+start_mclient: tot_send_msgs=20, tot_recv_msgs=20
+Total lost packets 0 (0.000000%)
+```
+
+`allocate` 成功说明 REST 凭证被 coturn 接受，20 发 20 收 0 丢包说明数据真的是从 49262 这个中继端口穿过去的。凭证生成不对的话这一步会直接 401，压根走不到 relay addr。
+
+### 11.2 再用真实浏览器验中继链路
+
+项目内置了强制中继开关，两端都只保留 `relay` 候选，不会偷偷退回直连：
+
+- 页面带 `?relay=1`，或
+- 浏览器里 `localStorage.setItem('rd:force_relay','1')`（长期固定用这个）
+
+打开后控制页工具栏会显示黄色「强制中继」标记，避免误以为网络变差。
+
+```bash
+cd server && PORT=7100 DB_FILE=/tmp/rd.db \
+  TURN_SECRET=rd-local-secret TURN_URLS=turn:127.0.0.1:3478 STUN_URLS= node src/index.js
+
+# 另一个终端：全链路强制中继跑 E2E
+cd web && npm run build
+RD_RELAY=1 TURN_SECRET=rd-local-secret TURN_URLS=turn:127.0.0.1:3478 STUN_URLS= \
+  node test/e2e.mjs
+```
+
+实测结果：**44 项全通过（非中继模式 43 项）**，其中新增的两项是「强制中继下判定为中继」和「界面标记强制中继」，即真实 Chrome 通过 coturn 中继拿到了画面、下发键鼠、传文件，链路标记为「中继」。同一套用例在 MySQL 驱动下再跑一遍同样全绿。
+
+要看是不是真走了中继，最直接的是 coturn 日志里 `session ... allocated` 和中继端口段 `49200-49299` 的流量，或者控制页「诊断」里的候选类型 `relay`。

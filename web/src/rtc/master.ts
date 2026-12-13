@@ -1,10 +1,13 @@
 // 主控端 WebRTC 会话：发 offer、收视频、下发键鼠、传文件、采统计
 import { getSocket } from '../socket';
 import type { InputEvent } from '../types';
+import { rtcConfig } from './config';
 
 export interface MasterOptions {
   roomId: string;
   iceServers: RTCIceServer[];
+  // 强制走中继（排障/中继链路验证），不传则按 URL 与 localStorage 判断
+  forceRelay?: boolean;
   video: HTMLVideoElement;
   onState?: (state: RTCPeerConnectionState) => void;
   onStats?: (s: StatsSnapshot) => void;
@@ -58,7 +61,7 @@ export class MasterSession {
   private lastSuggestAt = 0;
 
   constructor(private opts: MasterOptions) {
-    this.pc = new RTCPeerConnection({ iceServers: opts.iceServers });
+    this.pc = new RTCPeerConnection(rtcConfig(opts.iceServers, opts.forceRelay));
 
     // 收到远端轨道 → 挂到 video；音频轨单独告知界面
     this.pc.ontrack = (e) => {

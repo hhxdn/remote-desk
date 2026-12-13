@@ -20,6 +20,7 @@
         <span class="peer-name">{{ peer?.name || '远端设备' }}</span>
         <span class="tag mono">{{ peer?.code }}</span>
         <span class="tag">{{ peer?.platform }}</span>
+        <span class="tag warn" v-if="forceRelay" title="当前只允许 TURN 中继候选，用于验证中继链路">强制中继</span>
       </div>
 
       <div class="stats mono" v-if="state === 'connected'">
@@ -107,9 +108,12 @@ import { getSocket } from '../socket';
 import { sessionStore } from '../store';
 import { MasterSession } from '../rtc/master';
 import { InputCapture } from '../rtc/input';
+import { isForceRelay } from '../rtc/config';
 import type { SignalPayload } from '../types';
 
 const router = useRouter();
+// 是否处于"强制中继"模式（?relay=1 或 localStorage 开关），界面上要显式提示，避免误以为网络变差
+const forceRelay = isForceRelay();
 const stageEl = ref<HTMLDivElement>();
 const videoEl = ref<HTMLVideoElement>();
 const fileEl = ref<HTMLInputElement>();
@@ -573,6 +577,13 @@ onBeforeUnmount(() => {
 .stats .warn,
 .diag .warn {
   color: #f87171;
+}
+
+/* 工具栏里的"强制中继"标签：黄底提示，和告警红区分开 */
+.toolbar .tag.warn {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.1);
 }
 
 .diag {

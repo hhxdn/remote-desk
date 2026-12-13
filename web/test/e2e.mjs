@@ -14,6 +14,8 @@ const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PORT = 7102;
 const BASE = `http://127.0.0.1:${PORT}`;
 const DB_FILE = path.join('/tmp', `rd-e2e-${Date.now()}.db`);
+// RD_RELAY=1 时全链路强制走 TURN 中继（要求先起 coturn 并传 TURN_URLS/TURN_SECRET）
+const RELAY = process.env.RD_RELAY === '1';
 
 let passed = 0;
 let failed = 0;
@@ -25,6 +27,17 @@ function check(name, cond, extra) {
     failed += 1;
     console.log(`  ❌ ${name}`, extra === undefined ? '' : JSON.stringify(extra));
   }
+}
+
+// 给页面种下强制中继开关：走 localStorage，页面脚本初始化时就能读到
+async function forceRelay(page) {
+  await page.evaluateOnNewDocument(() => {
+    try {
+      localStorage.setItem('rd:force_relay', '1');
+    } catch {
+      /* 忽略 */
+    }
+  });
 }
 
 async function waitReady(retries = 60) {
@@ -126,6 +139,8 @@ async function main() {
   });
 
   const hostPage = await browser.newPage();
+  // 中继模式下两端都只保留 relay 候选，否则会悄悄退回直连，测不出 TURN
+  if (RELAY) await forceRelay(hostPage);
   await hostPage.evaluateOnNewDocument(INPUT_HOOK);
   await hostPage.evaluateOnNewDocument(CAPTURE_STUB);
   hostPage.on('console', (m) => process.env.VERBOSE && console.log('  [host]', m.text()));
@@ -165,6 +180,7 @@ async function main() {
 
   // 5. 主控页连接
   const masterPage = await browser.newPage();
+  if (RELAY) await forceRelay(masterPage);
   await masterPage.evaluateOnNewDocument(CLIP_HOOK);
   masterPage.on('console', (m) => process.env.VERBOSE && console.log('  [master]', m.text()));
   masterPage.on('pageerror', (e) => console.log('  [master error]', e.message));
@@ -245,7 +261,13 @@ async function main() {
     return { text: el?.textContent?.trim() || '', cls: el?.className || '' };
   });
   check('统计栏给出链路类型', ['直连', '中继'].includes(routeInfo.text), routeInfo);
-  check('本机互连判定为直连', routeInfo.text === '直连' && routeInfo.cls.includes('direct'), routeInfo);
+  if (RELAY) {
+    check('强制中继下判定为中继', routeInfo.text === '中继' && routeInfo.cls.includes('relay'), routeInfo);
+    const tagText = await masterPage.evaluate(() => document.body.innerText);
+    check('界面标记"强制中继"', tagText.includes('强制中继'));
+  } else {
+    check('本机互连判定为直连', routeInfo.text === '直连' && routeInfo.cls.includes('direct'), routeInfo);
+  }
 
   // 7.2 诊断面板：打开后应出现候选类型与编码
   await masterPage.evaluate(() => {
@@ -394,6 +416,7 @@ async function main() {
   // 10.7 一机多控：第二主控同时接入同一台设备
   async function connectSecondMaster() {
     const p = await browser.newPage();
+    if (RELAY) await forceRelay(p);
     await p.evaluateOnNewDocument(CLIP_HOOK);
     p.on('pageerror', (e) => console.log('  [master2 error]', e.message));
     await p.goto(BASE, { waitUntil: 'networkidle2' });
@@ -447,10 +470,12 @@ async function main() {
   const sessions = await fetch(`${BASE}/api/admin/sessions`, {
     headers: { authorization: `Bearer ${login.token}` },
   }).then((r) => r.json());
-  check('服务端记录了两路并发会话', sessions.data.length === 2, sessions.data.length);
-  check('已断开的第二路有结束时间', sessions.data.some((x) => x.ended_at > 0), sessions.data.map((x) => x.ended_at));
-  check('会话设备码正确', sessions.data[0]?.device_code === code, sessions.data[0]?.device_code);
-  check('会话记录主控 IP', !!sessions.data[0]?.master_ip, sessions.data[0]?.master_ip);
+  // 只统计本台设备这次的记录：MySQL 模式下库是复用的，历史会话会把总数顶大
+  const mySessions = sessions.data.filter((x) => x.device_code === code);
+  check('服务端记录了两路并发会话', mySessions.length === 2, mySessions.length);
+  check('已断开的第二路有结束时间', mySessions.some((x) => x.ended_at > 0), mySessions.map((x) => x.ended_at));
+  check('会话设备码正确', mySessions[0]?.device_code === code, mySessions[0]?.device_code);
+  check('会话记录主控 IP', !!mySessions[0]?.master_ip, mySessions[0]?.master_ip);
 
   // 12. 断开
   await masterPage.evaluate(() => {
@@ -464,7 +489,8 @@ async function main() {
   const sessions2 = await fetch(`${BASE}/api/admin/sessions`, {
     headers: { authorization: `Bearer ${login.token}` },
   }).then((r) => r.json());
-  check('会话已写入结束时间', sessions2.data[0]?.ended_at > 0, sessions2.data[0]?.ended_at);
+  const mySessions2 = sessions2.data.filter((x) => x.device_code === code);
+  check('会话已写入结束时间', mySessions2.every((x) => x.ended_at > 0), mySessions2.map((x) => x.ended_at));
 
   // 14. 屏幕墙：两台被控设备并行接入
   async function openHost(name) {
@@ -477,6 +503,7 @@ async function main() {
         /* 忽略 */
       }
     });
+    if (RELAY) await forceRelay(p);
     p.on('console', (m) => console.log('  [host2]', m.text()));
     p.on('pageerror', (e) => console.log('  [host2 error]', e.message));
     await p.evaluateOnNewDocument(INPUT_HOOK);
