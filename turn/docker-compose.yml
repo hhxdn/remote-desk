@@ -61,10 +61,12 @@ services:
       # 生产必须替换
       JWT_SECRET: change-me-to-a-long-random-string
       ADMIN_PASSWORD: change-me-too
-      # 与 turnserver.conf 的 static-auth-secret 保持一致
-      TURN_URL: turn:desk.example.com:3478
-      TURN_USER: remotedesk
-      TURN_PASS: REPLACE_WITH_LONG_RANDOM_SECRET
+      # TURN：与 turnserver.conf 的 static-auth-secret 保持一致（REST 临时凭证模式）
+      TURN_URLS: turn:desk.example.com:3478,turn:desk.example.com:3478?transport=tcp
+      TURN_SECRET: REPLACE_WITH_LONG_RANDOM_SECRET
+      TURN_TTL: '3600'
+      # STUN 默认用 Google 的，国内建议换成自建或云厂商
+      STUN_URLS: stun:desk.example.com:3478
       # 允许一机多控时打开（默认单控）
       ALLOW_MULTI_CONTROL: '1'
 

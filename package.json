@@ -12,6 +12,7 @@
     "test": "npm run test:server && npm run test:e2e",
     "test:mysql": "npm --prefix server run test:mysql",
     "test:cluster": "npm --prefix server run test:cluster",
-    "test:all": "npm run test:server && npm run test:mysql && npm run test:cluster"
+    "test:all": "npm run test:server && npm run test:mysql && npm run test:cluster && npm run test:turn",
+    "test:turn": "npm --prefix server run test:turn"
   }
 }

@@ -14,24 +14,15 @@ import {
   verifyToken,
 } from '../utils/crypto.js';
 import { logger } from '../utils/logger.js';
+import { buildIceServers } from '../utils/turn.js';
 
 // 当前节点的 Socket.IO 命名空间引用：closeRoom 需要用它做跨节点定向投递
 let deskIo = null;
 
 // 对外暴露的 ICE 配置，客户端建连时使用
-function iceServers() {
-  const list = [];
-  // 默认公共 STUN 仅用于本地/测试，生产必须换成自建 coturn
-  const stun = process.env.STUN_URL || 'stun:stun.l.google.com:19302';
-  if (stun) list.push({ urls: stun });
-  if (process.env.TURN_URL) {
-    list.push({
-      urls: process.env.TURN_URL,
-      username: process.env.TURN_USER || '',
-      credential: process.env.TURN_PASS || '',
-    });
-  }
-  return list;
+// 逻辑收在 utils/turn.js：支持 REST 临时凭证（TURN_SECRET）与静态账号（TURN_USER/TURN_PASS）两种模式
+function iceServers(identity) {
+  return buildIceServers(process.env, identity || 'desk');
 }
 
 // 取真实客户端 IP：兼容反向代理
@@ -156,7 +147,7 @@ export function registerSocket(io) {
           password: plain,
           passwordExpiresAt: Date.now() + config.passwordTtl * 1000,
           token: newToken,
-          iceServers: iceServers(),
+          iceServers: iceServers(device.code),
         });
         logger.info(`设备注册 code=${device.code} name=${device.name} platform=${device.platform}`);
       } catch (err) {
@@ -283,7 +274,7 @@ export function registerSocket(io) {
           ok: true,
           roomId,
           sessionId,
-          iceServers: iceServers(),
+          iceServers: iceServers(roomId),
           peer: { code: device.code, name: device.name, platform: device.platform },
         });
         logger.info(`主控连接成功 code=${device.code} room=${roomId} ip=${ip}`);

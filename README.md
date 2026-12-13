@@ -131,8 +131,11 @@ offer/answer 双向跨节点转发 → 心跳读到跨节点并发数 → 节点
 | `NODE_ID` | 随机 node-xxxxxx | 多实例时用于区分节点 |
 | `JWT_SECRET` | dev 值 | **生产必须修改** |
 | `ADMIN_USER` / `ADMIN_PASSWORD` | admin / admin123 | 后台账号，**生产必须修改** |
-| `STUN_URL` | Google 公共 STUN | 生产建议换自建 |
-| `TURN_URL` / `TURN_USER` / `TURN_PASS` | 空 | 配了才会下发 TURN，跨网连不通时必填 |
+| `STUN_URL` / `STUN_URLS` | Google 公共 STUN | 逗号分隔可给多个，生产建议换自建 |
+| `TURN_URL` / `TURN_URLS` | 空 | 逗号分隔，建议 udp + tcp 两个入口 |
+| `TURN_SECRET` | 空 | coturn `static-auth-secret`，配了走 REST 临时凭证（推荐） |
+| `TURN_USER` / `TURN_PASS` | 空 | 静态账号模式，与 `TURN_SECRET` 二选一 |
+| `TURN_TTL` | 3600 | 临时凭证有效期（秒） |
 | `ALLOW_MULTI_CONTROL` | 空 | 设为 1 允许一机多主控 |
 | `MAX_ROOMS_PER_AGENT` | 3 | 单台设备最大并发会话数 |
 
@@ -142,3 +145,5 @@ offer/answer 双向跨节点转发 → 心跳读到跨节点并发数 → 节点
 它的开源版是 0.x 且服务端落后客户端 17 个月、文件传输依赖七牛云、服务地址硬编码。
 本项目把这些点全部重写：零第三方云依赖、地址可配、协议自带版本与越权校验。
 详见 `docs/开源版改造方案.md`。
+
+**TURN 怎么配**见 [`docs/TURN配置.md`](docs/TURN配置.md)：两种认证模式、端口与证书、带宽估算、六类故障排查。

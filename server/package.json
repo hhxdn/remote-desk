@@ -10,7 +10,8 @@
     "start": "node src/index.js",
     "test": "node test/signaling.test.js",
     "test:mysql": "DB_DRIVER=mysql node test/signaling.test.js",
-    "test:cluster": "node test/cluster.test.js"
+    "test:cluster": "node test/cluster.test.js",
+    "test:turn": "node test/turn.test.js"
   },
   "engines": {
     "node": ">=22.5.0"
