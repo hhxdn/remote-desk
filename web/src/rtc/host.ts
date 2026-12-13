@@ -131,12 +131,20 @@ export class HostSession {
   }
 
   // 切换屏幕轨道的编码策略：detail 保清晰、motion 保帧率
-  applyHint(hint: 'detail' | 'motion') {
+  async applyHint(hint: 'detail' | 'motion') {
     for (const t of this.stream?.getVideoTracks() || []) {
       try {
         t.contentHint = hint;
       } catch {
         /* 部分浏览器只读，忽略 */
+      }
+      // 流畅优先时把采集帧率顶到 60；采集源本身不支持时静默失败，不影响现有画面
+      try {
+        await t.applyConstraints({
+          frameRate: hint === 'motion' ? { ideal: 60, max: 60 } : { ideal: 30, max: 30 },
+        });
+      } catch {
+        /* 采集源不支持该帧率，忽略 */
       }
     }
     this.opts.onHint?.(hint);

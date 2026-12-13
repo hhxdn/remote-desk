@@ -333,6 +333,30 @@ async function main() {
   const hintLabel = await hostPage.evaluate(() => document.body.innerText.includes('流畅优先'));
   check('被控端收到编码策略切换', hintLabel, hintLabel);
 
+  // 10.6b 录制开关：点击后进入录制态，再点结束
+  await masterPage.evaluate(() => {
+    const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '录制');
+    btn?.click();
+  });
+  let recText = null;
+  for (let i = 0; i < 15; i += 1) {
+    recText = await masterPage.evaluate(
+      () => [...document.querySelectorAll('button')].map((b) => b.textContent.trim()).find((t) => t.includes('录制')) || null
+    );
+    if (recText === '停止录制') break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  check('录制已启动', recText === '停止录制', recText);
+  await masterPage.evaluate(() => {
+    const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '停止录制');
+    btn?.click();
+  });
+  await new Promise((r) => setTimeout(r, 600));
+  const recStopped = await masterPage.evaluate(
+    () => [...document.querySelectorAll('button')].map((b) => b.textContent.trim()).includes('录制')
+  );
+  check('录制可正常结束', recStopped === true);
+
   // 10.7 一机多控：第二主控同时接入同一台设备
   async function connectSecondMaster() {
     const p = await browser.newPage();
