@@ -5,7 +5,7 @@ Electron 被控端：把浏览器里拿不到的权限（系统级注入、真�
 ```bash
 npm install
 npm run dev        # 连本地 7100
-npm run build:mac  # 打 dmg 到 dist/
+npm run build:mac  # 打 dmg 到 dist/（UDBZ 压缩，约 93MB）
 npm run build:win  # 打 nsis（需在 Windows 或 wine 环境）
 ```
 
@@ -48,3 +48,12 @@ npm run build:win  # 打 nsis（需在 Windows 或 wine 环境）
 ```
 
 校验 Electron ABI、nut-js 可用性、显示器枚举、屏幕源枚举、剪贴板读写。
+
+## 发行版
+
+安装包随 release 发布，两个平台都有：
+
+- https://gitee.com/hhxdn/remote-desk/releases/download/v1.0.0/RemoteDesk-1.0.0.dmg
+- https://github.com/hhxdn/remote-desk/releases/download/v1.0.0/RemoteDesk-1.0.0.dmg
+
+Gitee 单附件上限 100MB，所以 `build.dmg.format` 固定为 `UDBZ`（bzip2），默认 UDZO 会到 103MB 传不上去。

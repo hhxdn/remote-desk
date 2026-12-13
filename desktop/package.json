@@ -21,16 +21,35 @@
   "build": {
     "appId": "com.remotedesk.client",
     "productName": "RemoteDesk",
-    "files": ["main.js", "preload.js", "privacy.html", "config.json"],
+    "files": [
+      "main.js",
+      "preload.js",
+      "privacy.html",
+      "config.json"
+    ],
     "mac": {
       "category": "public.app-category.utilities",
-      "target": ["dmg", "zip"],
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "extendInfo": {
         "NSScreenCaptureDescription": "RemoteDesk 需要录制屏幕以提供远程协助",
         "NSAccessibilityUsageDescription": "RemoteDesk 需要辅助功能权限以模拟键盘鼠标"
       }
     },
-    "win": { "target": ["nsis"] },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "dmg": {
+      "format": "UDBZ",
+      "title": "RemoteDesk ${version}"
+    }
   }
 }

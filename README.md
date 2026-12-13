@@ -6,6 +6,13 @@
 已实现并可运行：设备码 + 一次性密码鉴权、P2P/中继自适应、键鼠控制、双向剪贴板、中文文本输入、
 文件传输、系统声音、多显示器切换、录制、隐私屏、屏幕墙、一机多控、无人值守、后台审计。
 
+**仓库与下载**
+
+| 平台 | 仓库 | 安装包 |
+|---|---|---|
+| Gitee | https://gitee.com/hhxdn/remote-desk | [RemoteDesk-1.0.0.dmg](https://gitee.com/hhxdn/remote-desk/releases/download/v1.0.0/RemoteDesk-1.0.0.dmg) |
+| GitHub | https://github.com/hhxdn/remote-desk | [RemoteDesk-1.0.0.dmg](https://github.com/hhxdn/remote-desk/releases/download/v1.0.0/RemoteDesk-1.0.0.dmg) |
+
 ## 一、能力清单（均为已实现）
 
 | 能力 | 状态 | 说明 |
@@ -27,7 +34,7 @@
 | 隐私屏 | ✅ | Electron `setContentProtection`，窗口不进采集画面 |
 | 屏幕墙 + 单控 | ✅ | 多路并行观看，单控某一路不新建连接 |
 | 无人值守 | ✅ | 自动选主屏、开机自启、关闭窗口不退出 |
-| 安装包 | ✅ | `npm run build:mac` 产出 dmg（未签名，需自行 codesign） |
+| 安装包 | ✅ | `npm run build:mac` 产出 dmg（UDBZ 压缩 93MB，未签名，需自行 codesign） |
 | 后台管理 | ✅ | 概览、设备管理、连接审计、黑名单、强制断开 |
 | 心跳与掉线兜底 | ✅ | 25s 心跳 + 60s 巡检，断网也能判离线 |
 | MySQL / SQLite 双驱动 | ✅ | 默认 `node:sqlite` 开箱即跑；配 `MYSQL_HOST` 切 `mysql2` 连接池，仓储签名一致 |
