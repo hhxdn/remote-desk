@@ -11,6 +11,7 @@ const {
   desktopCapturer,
   nativeImage,
   powerSaveBlocker,
+  clipboard,
   shell,
   dialog,
 } = require('electron');
@@ -32,6 +33,8 @@ let mainWindow = null;
 let privacyWindow = null;
 let tray = null;
 let blockerId = null;
+// 当前选择共享的屏幕 id（字符串形式，对应 desktopCapturer 的 display_id）
+let preferredDisplayId = null;
 
 // ---------- 键鼠注入（nut-js 按需加载，失败则降级为只观屏） ----------
 let nut = null;
@@ -73,16 +76,51 @@ try {
   console.warn('[input] nut-js 加载失败，本机将只共享画面不注入键鼠：', err.message);
 }
 
-// 把归一化坐标换算成屏幕像素坐标
+// 取当前正在共享的那块屏（多屏时不能按主屏算坐标，否则鼠标会落到别的屏）
+function activeDisplay() {
+  if (preferredDisplayId) {
+    const hit = screen.getAllDisplays().find((d) => String(d.id) === String(preferredDisplayId));
+    if (hit) return hit;
+  }
+  return screen.getPrimaryDisplay();
+}
+
+// 把归一化坐标换算成全局屏幕像素坐标
 function toPixel(nx, ny) {
-  const display = screen.getPrimaryDisplay();
-  const { width, height } = display.size;
+  const display = activeDisplay();
+  const { x, y, width, height } = display.bounds;
   // Windows 的注入 API 用物理像素，需要乘缩放比；macOS 用逻辑点
   const scale = process.platform === 'win32' ? display.scaleFactor : 1;
   return {
-    x: Math.round(Math.min(1, Math.max(0, nx)) * width * scale),
-    y: Math.round(Math.min(1, Math.max(0, ny)) * height * scale),
+    x: Math.round(x * scale + Math.min(1, Math.max(0, nx)) * width * scale),
+    y: Math.round(y * scale + Math.min(1, Math.max(0, ny)) * height * scale),
   };
+}
+
+// 整段文本输入：写剪贴板再粘贴，比逐字模拟按键快得多，且天然支持中文
+async function typeText(text) {
+  if (!nut || !text) return;
+  const { keyboard, Key } = nut;
+  const prev = clipboard.readText();
+  try {
+    clipboard.writeText(text);
+    // 给系统一点时间同步剪贴板，否则粘贴到的是旧内容
+    await new Promise((r) => setTimeout(r, 80));
+    const mod = process.platform === 'darwin' ? Key.LeftSuper : Key.LeftControl;
+    await keyboard.pressKey(mod, Key.V);
+    await keyboard.releaseKey(mod, Key.V);
+  } catch (err) {
+    console.warn('[input] 文本输入失败：', err.message);
+  } finally {
+    // 还原用户原本的剪贴板，避免污染
+    setTimeout(() => {
+      try {
+        clipboard.writeText(prev);
+      } catch {
+        /* 忽略 */
+      }
+    }, 600);
+  }
 }
 
 // 输入事件处理：鼠标 + 键盘
@@ -266,9 +304,12 @@ function setupDisplayMedia() {
       try {
         const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
         const primary = screen.getPrimaryDisplay();
-        // 优先选主屏，多屏时保证选到的是用户正对着的那块
+        // 优先用户显式选择的那块屏，其次主屏
+        const wanted = preferredDisplayId || String(primary.id);
         const target =
-          sources.find((s) => String(s.display_id) === String(primary.id)) || sources[0];
+          sources.find((s) => String(s.display_id) === String(wanted)) ||
+          sources.find((s) => String(s.display_id) === String(primary.id)) ||
+          sources[0];
         callback({ video: target });
       } catch (err) {
         console.warn('[capture] 获取屏幕源失败', err.message);
@@ -297,6 +338,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
+    preferredDisplayId = String(screen.getPrimaryDisplay().id);
     setupDisplayMedia();
     createMainWindow();
     createTray();
@@ -331,6 +373,26 @@ if (!app.requestSingleInstanceLock()) {
 // ---------- IPC ----------
 ipcMain.on('rd:input', (_e, evt) => {
   handleInput(evt);
+});
+
+ipcMain.on('rd:text', (_e, text) => {
+  typeText(String(text || ''));
+});
+
+// 枚举屏幕供被控页下拉选择
+ipcMain.handle('rd:list-displays', () => {
+  const primary = screen.getPrimaryDisplay();
+  return screen.getAllDisplays().map((d, i) => ({
+    id: String(d.id),
+    name: d.label || `屏幕 ${i + 1}（${d.bounds.width}×${d.bounds.height}）`,
+    primary: d.id === primary.id,
+  }));
+});
+
+// 切换共享屏幕：下次 getDisplayMedia 生效
+ipcMain.handle('rd:set-display', (_e, id) => {
+  preferredDisplayId = String(id || '') || null;
+  return true;
 });
 
 ipcMain.on('rd:privacy', (_e, { on, text }) => {

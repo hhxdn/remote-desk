@@ -64,6 +64,12 @@ declare global {
       input: (evt: InputEvent) => void;
       saveFile: (name: string, buffer: ArrayBuffer) => Promise<string>;
       setPrivacyScreen: (on: boolean, text?: string) => void;
+      // 整段文本输入（桌面端用剪贴板+粘贴实现，支持中文）
+      typeText?: (text: string) => void;
+      // 枚举可共享的屏幕，返回 id + 名称
+      listDisplays?: () => Promise<Array<{ id: string; name: string; primary: boolean }>>;
+      // 切换被共享的屏幕
+      setDisplay?: (id: string) => Promise<boolean>;
       quit: () => void;
     };
   }

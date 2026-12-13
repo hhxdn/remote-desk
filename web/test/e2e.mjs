@@ -43,13 +43,36 @@ async function waitReady(retries = 60) {
 // 在被控页注入：记录主控下发的输入事件（替代 Electron 的注入桥）
 const INPUT_HOOK = `
   window.__inputs = [];
+  window.__files = [];
+  window.__texts = [];
+  window.__clip = { read: 'clip-from-host', writes: [] };
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      readText: async () => window.__clip.read,
+      writeText: async (t) => { window.__clip.writes.push(t); },
+    },
+  });
   window.remoteDeskApi = {
     platform: 'e2e',
     input: (evt) => window.__inputs.push(evt),
-    saveFile: async () => 'ok',
+    typeText: (t) => window.__texts.push(t),
+    saveFile: async (name, buf) => { window.__files.push({ name, size: buf.byteLength }); return 'ok'; },
     setPrivacyScreen: () => {},
     quit: () => {},
   };
+`;
+
+// 主控页注入：只替换剪贴板，避免无头环境权限弹窗
+const CLIP_HOOK = `
+  window.__clip = { read: 'clip-from-master', writes: [] };
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      readText: async () => window.__clip.read,
+      writeText: async (t) => { window.__clip.writes.push(t); },
+    },
+  });
 `;
 
 // 用 canvas 流替换 getDisplayMedia（Chrome headless 无法真正采集桌面）
@@ -58,6 +81,8 @@ const CAPTURE_STUB = `
   navigator.mediaDevices.getDisplayMedia = async () => {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+      // 同时采一条音轨，用于验证音频传输链路
+      audio: true,
     });
     window.__canvasStream = stream;
     return stream;
@@ -68,7 +93,15 @@ async function main() {
   // 1. 启动服务（会自动托管 web/dist）
   const child = spawn(process.execPath, ['src/index.js'], {
     cwd: SERVER_DIR,
-    env: { ...process.env, PORT: String(PORT), DB_FILE, ADMIN_PASSWORD: 'test123', JWT_SECRET: 'e2e' },
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      DB_FILE,
+      ADMIN_PASSWORD: 'test123',
+      JWT_SECRET: 'e2e',
+      // 端到端要验证一机多控，服务端需开启
+      ALLOW_MULTI_CONTROL: '1',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stderr.on('data', (d) => process.stderr.write(d));
@@ -97,6 +130,10 @@ async function main() {
   await hostPage.evaluateOnNewDocument(CAPTURE_STUB);
   hostPage.on('console', (m) => process.env.VERBOSE && console.log('  [host]', m.text()));
   hostPage.on('pageerror', (e) => console.log('  [host error]', e.message));
+  hostPage.on('dialog', async (d) => {
+    console.log('  [host dialog]', d.message());
+    await d.accept();
+  });
 
   await hostPage.goto(`${BASE}/host`, { waitUntil: 'networkidle2' });
   console.log('[2] 被控页已打开');
@@ -128,6 +165,7 @@ async function main() {
 
   // 5. 主控页连接
   const masterPage = await browser.newPage();
+  await masterPage.evaluateOnNewDocument(CLIP_HOOK);
   masterPage.on('console', (m) => process.env.VERBOSE && console.log('  [master]', m.text()));
   masterPage.on('pageerror', (e) => console.log('  [master error]', e.message));
   await masterPage.goto(BASE, { waitUntil: 'networkidle2' });
@@ -225,6 +263,123 @@ async function main() {
   const clickEvents = await hostPage.evaluate(() => window.__inputs.filter((e) => e.t === 'md'));
   check('被控端收到鼠标按下事件', clickEvents.length > 0 && clickEvents[0].b === 'left', clickEvents);
 
+  // 10.1 双向剪贴板：主控 → 被控
+  await masterPage.evaluate(() => {
+    const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('剪贴板'));
+    btn?.click();
+  });
+  await new Promise((r) => setTimeout(r, 600));
+  const hostWrites = await hostPage.evaluate(() => window.__clip.writes);
+  check('被控端收到主控剪贴板内容', hostWrites.includes('clip-from-master'), hostWrites);
+
+  // 10.2 双向剪贴板：被控 → 主控
+  await hostPage.evaluate(() => {
+    const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('发送剪贴板'));
+    btn?.click();
+  });
+  await new Promise((r) => setTimeout(r, 800));
+  const masterWrites = await masterPage.evaluate(() => window.__clip.writes);
+  check('主控端收到被控端剪贴板', masterWrites.includes('clip-from-host'), masterWrites);
+
+  // 10.3 整段文本输入（中文走剪贴板+粘贴）
+  await masterPage.evaluate(() => {
+    const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('打字'));
+    btn?.click();
+  });
+  await masterPage.waitForFunction(() => !!document.querySelector('.text-panel textarea'), { timeout: 5000 });
+  await masterPage.evaluate(() => {
+    const ta = document.querySelector('.text-panel textarea');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(ta, '中文输入测试');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await masterPage.evaluate(() => {
+    const btn = [...document.querySelectorAll('.text-panel button')].find((b) => b.textContent.includes('发送'));
+    btn?.click();
+  });
+  await new Promise((r) => setTimeout(r, 600));
+  const typed = await hostPage.evaluate(() => window.__texts);
+  check('被控端收到整段文本', typed.includes('中文输入测试'), typed);
+
+  // 10.4 文件传输
+  const tmpFile = path.join('/tmp', `rd-e2e-upload-${Date.now()}.txt`);
+  fs.writeFileSync(tmpFile, 'remote-desk e2e file content');
+  const fileInput = await masterPage.$('input[type=file]');
+  await fileInput.uploadFile(tmpFile);
+  let received = [];
+  for (let i = 0; i < 30; i += 1) {
+    received = await hostPage.evaluate(() => window.__files);
+    if (received.length) break;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  check('文件已传送到被控端', received.length === 1 && received[0].size > 0, received);
+  fs.rmSync(tmpFile, { force: true });
+
+  // 10.5 音频链路：被控端带了音轨，主控端应出现「声音」按钮
+  let soundBtn = null;
+  for (let i = 0; i < 20; i += 1) {
+    soundBtn = await masterPage.evaluate(() => {
+      const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === '声音');
+      return b ? b.textContent.trim() : null;
+    });
+    if (soundBtn) break;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  check('主控端识别到远端音频并显示声音开关', soundBtn === '声音', soundBtn);
+
+  // 10.6 编码策略切换
+  await masterPage.select('select[title="编码策略"]', 'motion');
+  await new Promise((r) => setTimeout(r, 400));
+  const hintLabel = await hostPage.evaluate(() => document.body.innerText.includes('流畅优先'));
+  check('被控端收到编码策略切换', hintLabel, hintLabel);
+
+  // 10.7 一机多控：第二主控同时接入同一台设备
+  async function connectSecondMaster() {
+    const p = await browser.newPage();
+    await p.evaluateOnNewDocument(CLIP_HOOK);
+    p.on('pageerror', (e) => console.log('  [master2 error]', e.message));
+    await p.goto(BASE, { waitUntil: 'networkidle2' });
+    await p.evaluate(
+      ({ code, password }) => {
+        const inputs = [...document.querySelectorAll('input')];
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inputs[0], code);
+        inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+        setter.call(inputs[1], password);
+        inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+      },
+      { code, password }
+    );
+    await p.evaluate(() => {
+      const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('开始远控'));
+      btn?.click();
+    });
+    await p.waitForFunction(() => location.pathname === '/control', { timeout: 15000 });
+    await p.waitForFunction(() => document.querySelector('.dot.connected') !== null, { timeout: 20000 });
+    return p;
+  }
+
+  const master2Page = await connectSecondMaster();
+  check('第二主控同时接入成功', true);
+
+  // 第一路必须仍然连着，不被踢
+  const firstStillConnected = await masterPage.evaluate(() => !!document.querySelector('.dot.connected'));
+  check('第一主控未被第二路挤掉', firstStillConnected);
+
+  // 被控端应显示两路主控在控
+  const hostBadge = await hostPage.evaluate(() => document.body.innerText);
+  check('被控端显示两路主控', /2 个主控端/.test(hostBadge), hostBadge.slice(0, 120));
+
+  // 第二路断开后第一路仍在
+  await master2Page.evaluate(() => {
+    const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('断开'));
+    btn?.click();
+  });
+  await new Promise((r) => setTimeout(r, 1200));
+  const firstAfterSecondLeft = await masterPage.evaluate(() => !!document.querySelector('.dot.connected'));
+  check('第二路断开后第一路仍在线', firstAfterSecondLeft);
+  await master2Page.close();
+
   // 11. 服务端会话审计
   const login = await fetch(`${BASE}/api/admin/login`, {
     method: 'POST',
@@ -234,7 +389,8 @@ async function main() {
   const sessions = await fetch(`${BASE}/api/admin/sessions`, {
     headers: { authorization: `Bearer ${login.token}` },
   }).then((r) => r.json());
-  check('服务端记录了本次会话', sessions.data.length === 1, sessions.data.length);
+  check('服务端记录了两路并发会话', sessions.data.length === 2, sessions.data.length);
+  check('已断开的第二路有结束时间', sessions.data.some((x) => x.ended_at > 0), sessions.data.map((x) => x.ended_at));
   check('会话设备码正确', sessions.data[0]?.device_code === code, sessions.data[0]?.device_code);
   check('会话记录主控 IP', !!sessions.data[0]?.master_ip, sessions.data[0]?.master_ip);
 

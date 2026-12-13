@@ -30,4 +30,8 @@ export const config = {
   authFailWindow: 10 * 60 * 1000,
   // 心跳清理扫描间隔（毫秒）
   sweepInterval: 30 * 1000,
+  // 是否允许一台被控机同时被多个主控连接（默认关闭，避免相互抢控制权）
+  allowMultiControl: /^(1|true|yes)$/i.test(process.env.ALLOW_MULTI_CONTROL || ''),
+  // 单台设备的最大并发会话数，防止被批量挂满
+  maxRoomsPerAgent: Number(process.env.MAX_ROOMS_PER_AGENT || 3),
 };

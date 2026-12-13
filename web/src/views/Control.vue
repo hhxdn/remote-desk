@@ -35,12 +35,32 @@
         </select>
         <button class="tool" @click="toggleFullscreen" title="全屏">全屏</button>
         <button class="tool" @click="syncClipboard" title="发送本机剪贴板">剪贴板</button>
+        <button class="tool" @click="openText" title="向被控端输入一段文本（支持中文）">打字</button>
+        <button class="tool" :class="{ on: hasAudio && !audioMuted }" v-if="hasAudio" @click="toggleAudio" title="远端声音">
+          声音
+        </button>
+        <select class="select" v-model="hint" @change="applyHint" title="编码策略">
+          <option value="detail">文字优先</option>
+          <option value="motion">流畅优先</option>
+        </select>
         <button class="tool" :class="{ on: recording }" @click="toggleRecord" title="录制本次远控">
           {{ recording ? '停止录制' : '录制' }}
         </button>
         <button class="tool" :class="{ on: privacy }" @click="togglePrivacy" title="让被控端黑屏">隐私屏</button>
         <button class="tool" @click="pickFile" title="发送文件">传文件</button>
         <button class="tool danger" @click="hangup" title="断开连接">断开</button>
+      </div>
+    </div>
+
+    <!-- 文本输入面板 -->
+    <div class="text-panel" v-if="textPanel">
+      <div class="row between mb-8">
+        <strong style="font-size: 13px">输入文本并发送到被控端</strong>
+        <button class="tool" @click="textPanel = false">关闭</button>
+      </div>
+      <textarea v-model="textValue" rows="4" placeholder="支持中文，发送后被控端会粘贴到光标处"></textarea>
+      <div class="row mt-8" style="justify-content: flex-end">
+        <button class="btn btn-primary btn-sm" @click="sendText">发送</button>
       </div>
     </div>
 
@@ -80,6 +100,11 @@ const transfer = ref<null | { name: string; percent: number; dir: 'up' | 'down' 
 const recording = ref(false);
 const privacy = ref(false);
 const toast = ref('');
+const hasAudio = ref(false);
+const audioMuted = ref(false);
+const textPanel = ref(false);
+const textValue = ref('');
+const hint = ref<'detail' | 'motion'>('detail');
 
 // 码率档位：对应不同网络条件
 const qualities = [
@@ -154,6 +179,18 @@ onMounted(async () => {
       }
     },
     onStats: (s) => Object.assign(stats, s),
+    onAudio: (yes) => {
+      hasAudio.value = yes;
+      // 默认静音：远控时突然出声容易惊到人，用户点了才播
+      audioMuted.value = true;
+      if (videoEl.value) videoEl.value.muted = true;
+      if (yes) showToast('被控端有声音，点「声音」开启');
+    },
+    onClipboard: (text) => {
+      // 被控端回传的剪贴板直接写入本机
+      navigator.clipboard?.writeText(text).catch(() => undefined);
+      showToast('已接收被控端剪贴板');
+    },
     onTransfer: (p) => {
       transfer.value = p;
       if (p.percent >= 100) setTimeout(() => (transfer.value = null), 1200);
@@ -191,6 +228,33 @@ function togglePrivacy() {
   privacy.value = !privacy.value;
   session?.sendRaw({ t: 'privacy', on: privacy.value, text: '本机正在被远程控制' });
   showToast(privacy.value ? '已请求被控端开启隐私屏' : '已请求被控端关闭隐私屏');
+}
+
+// 远端声音开关
+function toggleAudio() {
+  audioMuted.value = !audioMuted.value;
+  if (videoEl.value) videoEl.value.muted = audioMuted.value;
+  showToast(audioMuted.value ? '已静音远端声音' : '已开启远端声音');
+}
+
+// 编码策略：文字优先保清晰，流畅优先保帧率
+function applyHint() {
+  session?.sendHint(hint.value);
+  session?.applyBandwidth(quality.value, hint.value === 'motion' ? 60 : 30);
+  showToast(hint.value === 'motion' ? '已切换为流畅优先' : '已切换为文字优先');
+}
+
+function openText() {
+  textPanel.value = true;
+  textValue.value = '';
+}
+
+function sendText() {
+  const t = textValue.value;
+  if (!t) return;
+  session?.sendText(t);
+  textPanel.value = false;
+  showToast('文本已发送');
 }
 
 function pickFile() {
@@ -456,6 +520,38 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   font-size: 11px;
+}
+
+.text-panel {
+  position: absolute;
+  top: 60px;
+  right: 14px;
+  width: 320px;
+  background: rgba(20, 24, 32, 0.97);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  z-index: 15;
+}
+
+.text-panel textarea {
+  width: 100%;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 8px;
+  font-size: 13px;
+  resize: vertical;
+  outline: none;
+}
+
+.mb-8 {
+  margin-bottom: 8px;
+}
+
+.mt-8 {
+  margin-top: 8px;
 }
 
 .toast {

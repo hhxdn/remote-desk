@@ -9,6 +9,10 @@ export interface MasterOptions {
   onState?: (state: RTCPeerConnectionState) => void;
   onStats?: (s: { rtt: number; bitrate: number; width: number; height: number; fps: number }) => void;
   onTransfer?: (p: { name: string; percent: number; dir: 'up' | 'down' }) => void;
+  // 被控端回传的剪贴板文本
+  onClipboard?: (text: string) => void;
+  // 是否收到音频轨（决定界面是否显示音量控制）
+  onAudio?: (hasAudio: boolean) => void;
 }
 
 // 每片 16KB：SCTP 单条消息的安全尺寸，兼顾吞吐与内存
@@ -29,10 +33,11 @@ export class MasterSession {
   constructor(private opts: MasterOptions) {
     this.pc = new RTCPeerConnection({ iceServers: opts.iceServers });
 
-    // 收到远端视频轨 → 直接挂到 video
+    // 收到远端轨道 → 挂到 video；音频轨单独告知界面
     this.pc.ontrack = (e) => {
       const [stream] = e.streams;
       if (stream) opts.video.srcObject = stream;
+      if (e.track.kind === 'audio') opts.onAudio?.(true);
     };
 
     // 本端候选发给对端
@@ -52,13 +57,22 @@ export class MasterSession {
 
     // 输入通道：不可靠传输，允许丢包（鼠标移动丢几帧无感）
     this.inputDc = this.pc.createDataChannel('input', { ordered: false, maxRetransmits: 0 });
+    // 被控端会通过同一条通道回传剪贴板
+    this.inputDc.onmessage = (e) => {
+      try {
+        const msg = JSON.parse(e.data);
+        if (msg.t === 'clip' && msg.up) this.opts.onClipboard?.(msg.text || '');
+      } catch {
+        /* 忽略异常帧 */
+      }
+    };
     // 文件通道：可靠有序，保证完整性
     this.fileDc = this.pc.createDataChannel('file', { ordered: true });
   }
 
   // 发起连接：生成 offer 并发送
   async start() {
-    const offer = await this.pc.createOffer({ offerToReceiveVideo: true, offerToReceiveAudio: false });
+    const offer = await this.pc.createOffer({ offerToReceiveVideo: true, offerToReceiveAudio: true });
     await this.pc.setLocalDescription(offer);
     getSocket().emit('rtc:signal', {
       roomId: this.opts.roomId,
@@ -124,6 +138,18 @@ export class MasterSession {
     if (this.inputDc?.readyState === 'open') {
       this.inputDc.send(JSON.stringify({ t: 'clip', text }));
     }
+  }
+
+  // 在主控端"打字"：整段文本发过去，被控端用剪贴板+粘贴实现，支持中文
+  sendText(text: string) {
+    if (this.inputDc?.readyState === 'open') {
+      this.inputDc.send(JSON.stringify({ t: 'text', text }));
+    }
+  }
+
+  // 切换被控端编码策略
+  sendHint(hint: 'detail' | 'motion') {
+    this.sendRaw({ t: 'hint', v: hint });
   }
 
   // 发送任意控制指令（隐私屏开关等），与输入事件共用不可靠通道

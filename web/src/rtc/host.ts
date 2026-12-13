@@ -9,6 +9,8 @@ export interface HostOptions {
   onFile?: (name: string, buffer: ArrayBuffer) => void;
   // 收到剪贴板文本
   onClipboard?: (text: string) => void;
+  // 主控端请求切换编码策略（detail=文字优先 / motion=流畅优先）
+  onHint?: (hint: 'detail' | 'motion') => void;
 }
 
 export class HostSession {
@@ -18,6 +20,7 @@ export class HostSession {
   private remoteReady = false;
   private fileChunks: ArrayBuffer[] = [];
   private fileMeta: { name: string; size: number } | null = null;
+  private inputDc?: RTCDataChannel;
 
   constructor(private opts: HostOptions) {
     this.pc = new RTCPeerConnection({ iceServers: opts.iceServers });
@@ -39,7 +42,10 @@ export class HostSession {
     // 主控端创建的两条通道会在这里出现
     this.pc.ondatachannel = (e) => {
       const dc = e.channel;
-      if (dc.label === 'input') this.bindInputChannel(dc);
+      if (dc.label === 'input') {
+        this.inputDc = dc;
+        this.bindInputChannel(dc);
+      }
       if (dc.label === 'file') this.bindFileChannel(dc);
     };
   }
@@ -102,6 +108,16 @@ export class HostSession {
         navigator.clipboard?.writeText(evt.text || '').catch(() => undefined);
         return;
       }
+      // 主控端把一段文本"打字"进来：桌面端走剪贴板+粘贴，最快且支持中文
+      if (evt.t === 'text') {
+        window.remoteDeskApi?.typeText?.(evt.text || '');
+        return;
+      }
+      // 编码策略切换：文字优先 / 流畅优先
+      if (evt.t === 'hint') {
+        this.applyHint(evt.v === 'motion' ? 'motion' : 'detail');
+        return;
+      }
       // 隐私屏开关：仅桌面端支持
       if (evt.t === 'privacy') {
         window.remoteDeskApi?.setPrivacyScreen(!!evt.on, evt.text);
@@ -112,6 +128,25 @@ export class HostSession {
         window.remoteDeskApi.input(evt as InputEvent);
       }
     };
+  }
+
+  // 切换屏幕轨道的编码策略：detail 保清晰、motion 保帧率
+  applyHint(hint: 'detail' | 'motion') {
+    for (const t of this.stream?.getVideoTracks() || []) {
+      try {
+        t.contentHint = hint;
+      } catch {
+        /* 部分浏览器只读，忽略 */
+      }
+    }
+    this.opts.onHint?.(hint);
+  }
+
+  // 回传剪贴板到主控端（被控端 → 主控端）
+  sendClipboard(text: string) {
+    if (this.inputDc?.readyState === 'open') {
+      this.inputDc.send(JSON.stringify({ t: 'clip', text, up: true }));
+    }
   }
 
   // 文件通道：字符串帧是控制帧，二进制帧是数据分片

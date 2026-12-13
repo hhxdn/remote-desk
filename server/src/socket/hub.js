@@ -16,7 +16,7 @@ import { logger } from '../utils/logger.js';
 // 运行时状态（不落库：进程重启后由客户端重连恢复）
 const agentSockets = new Map(); // deviceCode -> socketId
 const rooms = new Map(); // roomId -> room 对象
-const agentRoom = new Map(); // deviceCode -> roomId（单控模式下用）
+const agentRooms = new Map(); // deviceCode -> Set<roomId>（支持一机多控）
 const authFails = new Map(); // ip -> { count, firstAt }
 
 // 对外暴露的 ICE 配置，客户端建连时使用
@@ -49,12 +49,20 @@ function issuePassword(deviceId) {
   return plain;
 }
 
-// 结束房间：落会话、通知双方、轮换密码
+// 结束房间：落会话、通知双方；被控端无剩余房间时才轮换密码
 function closeRoom(roomId, reason = 'leave') {
   const room = rooms.get(roomId);
   if (!room) return;
   rooms.delete(roomId);
-  agentRoom.delete(room.agentCode);
+
+  // 从该设备的房间集合中摘除；集合空了才算彻底空闲
+  const set = agentRooms.get(room.agentCode);
+  let remaining = 0;
+  if (set) {
+    set.delete(roomId);
+    remaining = set.size;
+    if (remaining === 0) agentRooms.delete(room.agentCode);
+  }
 
   // 收尾会话记录
   sessionRepo.finish(room.sessionId, {
@@ -62,19 +70,23 @@ function closeRoom(roomId, reason = 'leave') {
     fileCount: room.fileCount,
   });
 
-  // 通知主控端与被控端
   const io = room.io;
   io.to(roomId).emit('peer:left', { roomId, reason });
-  // 轮换被控端密码，并推送给在线被控端展示
-  const device = deviceRepo.findById(room.deviceId);
-  if (device) {
-    const plain = issuePassword(device.id);
-    const agentSocketId = agentSockets.get(room.agentCode);
-    if (agentSocketId) io.to(agentSocketId).emit('agent:password', { password: plain });
+
+  // 只有所有主控都走了才换密码，避免多控并发时互相踢掉
+  if (remaining === 0) {
+    const device = deviceRepo.findById(room.deviceId);
+    if (device) {
+      const plain = issuePassword(device.id);
+      const agentSocketId = agentSockets.get(room.agentCode);
+      if (agentSocketId) io.to(agentSocketId).emit('agent:password', { password: plain });
+    }
   }
-  // 让所有 socket 退出该房间
+
   io.in(roomId).socketsLeave(roomId);
-  logger.info(`房间结束 room=${roomId} 原因=${reason} 时长=${Math.round((Date.now() - room.createdAt) / 1000)}s`);
+  logger.info(
+    `房间结束 room=${roomId} 原因=${reason} 时长=${Math.round((Date.now() - room.createdAt) / 1000)}s 剩余会话=${remaining}`
+  );
 }
 
 // 注册所有 socket 事件
@@ -164,7 +176,8 @@ export function registerSocket(io) {
       const device = deviceRepo.findByCode(code);
       if (!device) return ack?.({ ok: false, error: '设备不存在' });
       deviceRepo.touch(device.id);
-      ack?.({ ok: true, online: true, hasRoom: agentRoom.has(code) });
+      const roomCount = agentRooms.get(code)?.size || 0;
+      ack?.({ ok: true, online: true, hasRoom: roomCount > 0, roomCount });
     });
 
     // ---------- 被控端：主动刷新密码 ----------
@@ -216,9 +229,15 @@ export function registerSocket(io) {
         }
         authFails.delete(ip);
 
-        // 单控模式：设备已被控制则拒绝
-        if (!process.env.ALLOW_MULTI_CONTROL && agentRoom.has(device.code)) {
+        // 单控模式：设备已被控制则拒绝；开启多控则允许多个主控同时接入
+        const existing = agentRooms.get(device.code);
+        const roomCount = existing ? existing.size : 0;
+        if (!config.allowMultiControl && roomCount > 0) {
           return ack?.({ ok: false, error: '该设备正在被其它主控端控制' });
+        }
+        // 多控模式下也要有上限，避免单设备被无限挂载
+        if (roomCount >= config.maxRoomsPerAgent) {
+          return ack?.({ ok: false, error: '该设备并发连接数已达上限' });
         }
 
         // 被控端必须在线
@@ -250,7 +269,8 @@ export function registerSocket(io) {
           fileCount: 0,
         };
         rooms.set(roomId, room);
-        agentRoom.set(device.code, roomId);
+        if (!agentRooms.has(device.code)) agentRooms.set(device.code, new Set());
+        agentRooms.get(device.code).add(roomId);
 
         socket.data.role = 'master';
         socket.data.roomId = roomId;
@@ -334,9 +354,9 @@ export function registerSocket(io) {
           agentSockets.delete(agentCode);
           const device = deviceRepo.findByCode(agentCode);
           if (device) deviceRepo.setOnline(device.id, false);
-          // 该设备如果有房间，一并结束
-          const rid = agentRoom.get(agentCode);
-          if (rid) closeRoom(rid, 'agent-offline');
+          // 该设备的所有房间一并结束
+          const set = agentRooms.get(agentCode);
+          for (const rid of [...(set || [])]) closeRoom(rid, 'agent-offline');
           logger.info(`被控端离线 code=${agentCode} 原因=${reason}`);
         }
       }
@@ -377,10 +397,16 @@ export function getOnlineDeviceCodes() {
   return [...agentSockets.keys()];
 }
 
-// 供 HTTP 层判断设备是否在房间中
+// 供 HTTP 层判断设备是否在房间中（多控时返回第一路）
 export function getRoomByAgent(code) {
-  const roomId = agentRoom.get(code);
-  return roomId ? rooms.get(roomId) : null;
+  const set = agentRooms.get(code);
+  if (!set || set.size === 0) return null;
+  return rooms.get([...set][0]) || null;
+}
+
+// 供 HTTP 层统计某设备的并发会话数
+export function getRoomCountByAgent(code) {
+  return agentRooms.get(code)?.size || 0;
 }
 
 export function closeRoomById(roomId, reason = 'admin-kick') {

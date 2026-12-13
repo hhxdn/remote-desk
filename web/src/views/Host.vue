@@ -2,7 +2,7 @@
   <div class="page">
     <h1 class="page-title">本机被控</h1>
     <p class="page-sub">
-      开启后本机可被远程控制。设备码与密码请只告知信任的人，密码在每次连接结束后自动更换。
+      开启后本机可被远程控制。设备码与密码请只告知信任的人，密码在所有连接结束后自动更换。
     </p>
 
     <div class="grid grid-2">
@@ -28,9 +28,24 @@
           </div>
         </div>
 
-        <div class="alert alert-warn" v-if="inControl">
-          正在被远程控制中… 如非本人操作，请立即点击「停止共享」。
+        <div class="alert alert-warn" v-if="controllers.length">
+          正在被 {{ controllers.length }} 个主控端控制中… 如非本人操作，请立即点击「停止共享」。
         </div>
+
+        <!-- 桌面端：屏幕选择 -->
+        <div class="field" v-if="isDesktop && displays.length > 1">
+          <label class="label">共享屏幕</label>
+          <select class="select" v-model="displayId" @change="switchDisplay">
+            <option v-for="d in displays" :key="d.id" :value="d.id">
+              {{ d.name }}{{ d.primary ? '（主屏）' : '' }}
+            </option>
+          </select>
+        </div>
+
+        <label class="check mt-16" v-if="!sharing">
+          <input type="checkbox" v-model="shareAudio" />
+          <span>同时传输系统声音（被控端播放的声音）</span>
+        </label>
 
         <div class="row mt-16">
           <button v-if="!sharing" class="btn btn-primary" @click="startSharing">
@@ -39,6 +54,9 @@
           <button v-else class="btn btn-danger" @click="stopSharing">停止共享</button>
           <button class="btn" :disabled="!isDesktop" @click="togglePrivacy">
             {{ privacyOn ? '关闭隐私屏' : '开启隐私屏' }}
+          </button>
+          <button class="btn" :disabled="!sessionCount" @click="shareClipboard" title="把本机剪贴板发给主控端">
+            发送剪贴板
           </button>
         </div>
 
@@ -58,15 +76,16 @@
           <div v-if="!sharing" class="preview-empty">尚未共享屏幕</div>
         </div>
         <p class="muted mt-16" style="font-size: 12px">
-          共享时请在浏览器弹窗中选择「整个屏幕」，仅共享窗口会导致部分操作不可见。
+          浏览器环境请选择「整个屏幕」，仅共享窗口会导致部分操作不可见；桌面客户端默认共享主屏且可免点击开启。
         </p>
+        <p class="muted" style="font-size: 12px" v-if="hintText">当前编码策略：{{ hintText }}</p>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { emitAsync, getSocket } from '../socket';
 import { loadDeviceIdentity, saveDeviceIdentity } from '../store';
 import { HostSession } from '../rtc/host';
@@ -76,24 +95,34 @@ const code = ref('');
 const password = ref('');
 const connected = ref(false);
 const sharing = ref(false);
-const inControl = ref(false);
 const privacyOn = ref(false);
+const shareAudio = ref(false);
 const previewEl = ref<HTMLVideoElement>();
 const isDesktop = ref(!!window.remoteDeskApi);
+const displays = ref<Array<{ id: string; name: string; primary: boolean }>>([]);
+const displayId = ref('');
+const hintText = ref('文字优先（清晰）');
+// 当前接入的主控端列表（支持一机多控）
+const controllers = ref<Array<{ roomId: string; ip?: string }>>([]);
+// Map 本身不是响应式的，模板里不能直接读 size，用计数器驱动按钮状态
+const sessionCount = ref(0);
 
-let hostSession: HostSession | null = null;
+// 每个主控端一条独立的 PeerConnection，互不干扰
+const sessions = new Map<string, HostSession>();
 let stream: MediaStream | null = null;
 let iceServers: RTCIceServer[] = [];
 let heartbeatTimer = 0;
-// 会话未就绪时先缓存信令，避免 offer 早到丢失
-const pendingSignals: SignalPayload[] = [];
+// 会话未就绪时按房间缓存信令，避免 offer 早到丢失
+const pendingByRoom = new Map<string, SignalPayload[]>();
+
+const inControl = computed(() => controllers.value.length > 0);
 
 // 注册设备：带缓存 token 则恢复同一台设备身份
 async function register() {
   const cached = loadDeviceIdentity();
   const res = await emitAsync<RegisterResult>('agent:register', {
     token: cached?.token,
-    name: `浏览器被控-${navigator.platform || 'web'}`,
+    name: `被控-${window.remoteDeskApi?.platform || 'web'}`,
     platform: window.remoteDeskApi?.platform || 'web',
   });
   if (!res.ok) throw new Error(res.error || '注册失败');
@@ -109,42 +138,33 @@ async function rotate() {
   if (res.ok && res.password) password.value = res.password;
 }
 
-// 开始共享：申请屏幕采集，创建被控会话
+// 开始共享：申请屏幕采集（可选声音），为已有信令的房间建会话
 async function startSharing() {
   try {
+    // 桌面端可指定共享哪块屏
+    if (window.remoteDeskApi?.setDisplay && displayId.value) {
+      await window.remoteDeskApi.setDisplay(displayId.value);
+    }
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: 30, max: 60 } },
-      audio: false,
+      // 采集系统声音；部分平台不支持时浏览器会自动忽略该约束
+      audio: shareAudio.value
+        ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+        : false,
     });
     if (previewEl.value) previewEl.value.srcObject = stream;
 
-    // 用户点浏览器自带的「停止共享」时同步界面状态
+    // 用户在系统弹窗里点「停止共享」时同步界面状态
     stream.getVideoTracks()[0]?.addEventListener('ended', () => stopSharing());
 
-    // 先构造到局部变量：addTrack 完成前不对外暴露，避免 offer 早到导致 answer 里没有视频轨
-    const pendingHost = new HostSession({
-      iceServers,
-      onState: (state) => {
-        if (state === 'connected') inControl.value = true;
-        if (state === 'disconnected' || state === 'failed' || state === 'closed') {
-          inControl.value = false;
-        }
-      },
-      onClipboard: (text) => {
-        navigator.clipboard?.writeText(text).catch(() => undefined);
-      },
-      onFile: (name, buffer) => {
-        // 桌面端交给主进程落盘到下载目录，浏览器端已自动下载
-        if (window.remoteDeskApi) window.remoteDeskApi.saveFile(name, buffer);
-      },
-    });
-    await pendingHost.start(stream);
-    hostSession = pendingHost;
     sharing.value = true;
 
-    // 补处理早到的信令
-    for (const sig of pendingSignals.splice(0)) {
-      await hostSession.handleSignal(sig);
+    // 把此前缓存的信令按房间补处理
+    const pending = [...pendingByRoom.entries()];
+    pendingByRoom.clear();
+    for (const [roomId, sigs] of pending) {
+      const session = ensureSession(roomId);
+      for (const sig of sigs) await session.handleSignal(sig);
     }
   } catch (err) {
     console.warn('共享屏幕失败', err);
@@ -152,15 +172,75 @@ async function startSharing() {
   }
 }
 
+// 取（或创建）某路主控对应的会话
+function ensureSession(roomId: string): HostSession {
+  const exists = sessions.get(roomId);
+  if (exists) return exists;
+
+  const session = new HostSession({
+    iceServers,
+    onState: (state) => {
+      if (state === 'failed' || state === 'closed') {
+        // 连接彻底失败时释放该路，避免占着轨道
+        dropSession(roomId);
+      }
+    },
+    onClipboard: (text) => {
+      navigator.clipboard?.writeText(text).catch(() => undefined);
+    },
+    onHint: (hint) => {
+      hintText.value = hint === 'motion' ? '流畅优先（动作）' : '文字优先（清晰）';
+    },
+    onFile: (name, buffer) => {
+      // 桌面端交给主进程落盘到下载目录，浏览器端已自动下载
+      if (window.remoteDeskApi) window.remoteDeskApi.saveFile(name, buffer);
+    },
+  });
+
+  sessions.set(roomId, session);
+  sessionCount.value = sessions.size;
+  if (stream) session.start(stream);
+  return session;
+}
+
+// 回收单路会话
+function dropSession(roomId: string) {
+  controllers.value = controllers.value.filter((c) => c.roomId !== roomId);
+  const session = sessions.get(roomId);
+  if (!session) return;
+  session.close();
+  sessions.delete(roomId);
+  sessionCount.value = sessions.size;
+  if (sessions.size === 0) refreshShareState();
+}
+
+// 全部主控都断开后，重建采集流供下一轮使用
+function refreshShareState() {
+  if (sessions.size === 0 && stream) {
+    stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    sharing.value = false;
+    if (previewEl.value) previewEl.value.srcObject = null;
+  }
+}
+
 // 停止共享并释放资源
 function stopSharing() {
-  hostSession?.close();
-  hostSession = null;
+  for (const s of sessions.values()) s.close();
+  sessions.clear();
+  sessionCount.value = 0;
+  controllers.value = [];
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   sharing.value = false;
-  inControl.value = false;
   if (previewEl.value) previewEl.value.srcObject = null;
+}
+
+// 桌面端切换共享屏幕：重启采集，已有连接由主控端重连
+function switchDisplay() {
+  if (!sharing.value) return;
+  stopSharing();
+  startSharing();
 }
 
 function togglePrivacy() {
@@ -168,8 +248,29 @@ function togglePrivacy() {
   window.remoteDeskApi?.setPrivacyScreen(privacyOn.value, '本机正在被远程控制');
 }
 
+// 把被控端剪贴板广播给所有主控
+async function shareClipboard() {
+  try {
+    const text = await navigator.clipboard.readText();
+    for (const s of sessions.values()) s.sendClipboard(text);
+  } catch {
+    alert('浏览器未授权读取剪贴板');
+  }
+}
+
 onMounted(async () => {
   const socket = getSocket();
+
+  // 桌面端枚举屏幕
+  if (window.remoteDeskApi?.listDisplays) {
+    try {
+      displays.value = await window.remoteDeskApi.listDisplays();
+      displayId.value = displays.value.find((d) => d.primary)?.id || displays.value[0]?.id || '';
+    } catch (e) {
+      console.warn('枚举屏幕失败', e);
+    }
+  }
+
   socket.on('connect', () => {
     connected.value = true;
     register()
@@ -181,8 +282,8 @@ onMounted(async () => {
   });
   socket.on('disconnect', () => {
     connected.value = false;
-    // 断网时停掉采集，恢复后自动重开
-    if (window.remoteDeskApi && sharing.value) stopSharing();
+    // 断网时停掉所有会话，恢复后自动重开
+    if (sharing.value) stopSharing();
   });
 
   // 密码轮换通知
@@ -190,22 +291,33 @@ onMounted(async () => {
     password.value = p.password;
   });
 
-  // 主控端连入
-  socket.on('room:start', () => {
-    inControl.value = true;
+  // 有主控端连入
+  socket.on('room:start', (p: { roomId: string; master?: { ip?: string } }) => {
+    if (!p?.roomId) return;
+    if (!controllers.value.some((c) => c.roomId === p.roomId)) {
+      controllers.value.push({ roomId: p.roomId, ip: p.master?.ip });
+    }
   });
 
-  // 主控端离开
-  socket.on('peer:left', () => {
-    inControl.value = false;
-    hostSession?.close();
-    hostSession = null;
+  // 某一路主控端离开
+  socket.on('peer:left', (p: { roomId?: string }) => {
+    if (p?.roomId) dropSession(p.roomId);
+    else {
+      for (const roomId of [...sessions.keys()]) dropSession(roomId);
+      controllers.value = [];
+    }
   });
 
-  // 信令：会话未就绪先缓存
+  // 信令：未共享时先按房间缓存
   socket.on('rtc:signal', async (payload: SignalPayload) => {
-    if (hostSession) await hostSession.handleSignal(payload);
-    else pendingSignals.push(payload);
+    if (!sharing.value) {
+      const list = pendingByRoom.get(payload.roomId) || [];
+      list.push(payload);
+      pendingByRoom.set(payload.roomId, list);
+      return;
+    }
+    const session = ensureSession(payload.roomId);
+    await session.handleSignal(payload);
   });
 
   if (socket.connected) {
@@ -266,5 +378,25 @@ onBeforeUnmount(() => {
   justify-content: center;
   color: var(--text-dim);
   font-size: 13px;
+}
+
+.select {
+  width: 100%;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  outline: none;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-dim);
+  cursor: pointer;
 }
 </style>

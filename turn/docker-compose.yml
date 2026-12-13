@@ -1,0 +1,39 @@
+# 单机一键起：信令服务 + coturn 中继
+# 用法：docker compose up -d
+# 前置：把 turn/turnserver.conf 里的 realm 与 static-auth-secret 换掉
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: turn/Dockerfile
+    container_name: remote-desk-server
+    restart: unless-stopped
+    ports:
+      - '7100:7100'
+    environment:
+      PORT: 7100
+      DB_FILE: /app/server/data/remote-desk.db
+      # 生产必须替换
+      JWT_SECRET: change-me-to-a-long-random-string
+      ADMIN_PASSWORD: change-me-too
+      # 与 turnserver.conf 的 static-auth-secret 保持一致
+      TURN_URL: turn:desk.example.com:3478
+      TURN_USER: remotedesk
+      TURN_PASS: REPLACE_WITH_LONG_RANDOM_SECRET
+      # 允许一机多控时打开（默认单控）
+      ALLOW_MULTI_CONTROL: '1'
+    volumes:
+      - desk-data:/app/server/data
+
+  coturn:
+    image: coturn/coturn:4.6
+    container_name: remote-desk-turn
+    restart: unless-stopped
+    # host 网络：TURN 需要直接拿到真实 UDP 端口与客户端地址
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command: ['-c', '/etc/coturn/turnserver.conf']
+
+volumes:
+  desk-data:
