@@ -37,6 +37,9 @@
 | 安装包 | ✅ | `npm run build:mac` 产出 dmg（UDBZ 压缩 93MB，未签名，需自行 codesign） |
 | 后台管理 | ✅ | 概览、设备管理、连接审计、黑名单、强制断开 |
 | 心跳与掉线兜底 | ✅ | 25s 心跳 + 60s 巡检，断网也能判离线 |
+| 断线自愈 | ✅ | 断线等 3 秒，仍不通就用 ICE 重启重新打洞，最多 3 次，不重建会话 |
+| 连接诊断 | ✅ | 候选类型/编码/丢包/延迟实时可见，直连与中继一眼区分 |
+| 自动降档 | ✅ | 帧率连续 3 秒低于 10fps 自动降档，避免卡成幻灯片 |
 | MySQL / SQLite 双驱动 | ✅ | 默认 `node:sqlite` 开箱即跑；配 `MYSQL_HOST` 切 `mysql2` 连接池，仓储签名一致 |
 | Redis 状态 + 多实例 | ✅ | 配 `REDIS_URL` 即把设备态/房间态/失败计数放 Redis，并挂 Socket.IO Redis 适配器，多节点互通 |
 
@@ -103,10 +106,11 @@ npm run dev          # 连接本地 7100
 ## 五、测试结果（当前仓库实测）
 
 ```bash
-npm run test:server    # 35/35 通过（SQLite 模式）
-npm run test:mysql     # 35/35 通过（真实 MySQL 5.7，同一套用例切驱动重跑）
+npm run test:server    # 37/37 通过（SQLite 模式）
+npm run test:mysql     # 37/37 通过（真实 MySQL 5.7，同一套用例切驱动重跑）
+npm run test:turn      # 21/21 通过（TURN 凭证，含与 openssl 的交叉验证）
 npm run test:cluster   #  9/9 通过（两个节点 + 共享 MySQL + Redis，跨节点信令）
-npm run test:e2e       # 36/36 通过（真实 Chrome + 真实 WebRTC，SQLite 与 MySQL 两种模式各跑一遍都是 36/36）
+npm run test:e2e       # 43/43 通过（真实 Chrome + 真实 WebRTC，SQLite 与 MySQL 两种模式各跑一遍都是 43/43）
 ```
 
 集群用例覆盖：被控端注册在节点 B、主控端从节点 A 查得到并连得上 → `room:start` 跨节点送达 →

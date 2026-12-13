@@ -23,10 +23,12 @@
       </div>
 
       <div class="stats mono" v-if="state === 'connected'">
+        <span :class="['route', routeClass]" :title="routeTitle">{{ routeLabel }}</span>
         <span>{{ stats.fps }} fps</span>
         <span>{{ stats.width }}×{{ stats.height }}</span>
         <span>{{ stats.bitrate }} kbps</span>
         <span>{{ stats.rtt }} ms</span>
+        <span v-if="stats.packetLoss > 0.5" class="warn">{{ stats.packetLoss }}% 丢包</span>
       </div>
 
       <div class="right">
@@ -48,8 +50,27 @@
         </button>
         <button class="tool" :class="{ on: privacy }" @click="togglePrivacy" title="让被控端黑屏">隐私屏</button>
         <button class="tool" @click="pickFile" title="发送文件">传文件</button>
+        <button class="tool" :class="{ on: diagOpen }" @click="diagOpen = !diagOpen" title="连接诊断">诊断</button>
         <button class="tool danger" @click="hangup" title="断开连接">断开</button>
       </div>
+    </div>
+
+    <!-- 连接诊断 -->
+    <div class="diag mono" v-if="diagOpen && state === 'connected'">
+      <div class="row between">
+        <strong style="font-size: 12px">连接诊断</strong>
+        <button class="tool" @click="diagOpen = false">关闭</button>
+      </div>
+      <div class="diag-row"><span>链路</span><b>{{ routeLabel }}</b></div>
+      <div class="diag-row"><span>候选类型</span><b>{{ stats.candidateType || '探测中' }}</b></div>
+      <div class="diag-row"><span>编码</span><b>{{ stats.codec || '未知' }}</b></div>
+      <div class="diag-row"><span>分辨率</span><b>{{ stats.width }}×{{ stats.height }}</b></div>
+      <div class="diag-row"><span>帧率</span><b>{{ stats.fps }} fps</b></div>
+      <div class="diag-row"><span>实时码率</span><b>{{ stats.bitrate }} kbps</b></div>
+      <div class="diag-row"><span>往返延迟</span><b>{{ stats.rtt }} ms</b></div>
+      <div class="diag-row"><span>丢包率</span><b :class="{ warn: stats.packetLoss > 0.5 }">{{ stats.packetLoss }}%</b></div>
+      <div class="diag-row"><span>码率档位</span><b>{{ qualityLabel }}</b></div>
+      <p class="diag-tip">走中继说明 P2P 没打通，延迟和带宽都受 TURN 服务器影响；持续高丢包建议切「流畅优先」。</p>
     </div>
 
     <!-- 文本输入面板 -->
@@ -95,7 +116,17 @@ const fileEl = ref<HTMLInputElement>();
 
 const peer = computed(() => sessionStore.peer);
 const state = ref<'connecting' | 'connected' | 'disconnected' | 'failed'>('connecting');
-const stats = reactive({ fps: 0, bitrate: 0, width: 0, height: 0, rtt: 0 });
+const stats = reactive({
+  fps: 0,
+  bitrate: 0,
+  width: 0,
+  height: 0,
+  rtt: 0,
+  candidateType: '',
+  packetLoss: 0,
+  codec: '',
+});
+const diagOpen = ref(false);
 const transfer = ref<null | { name: string; percent: number; dir: 'up' | 'down' }>(null);
 const recording = ref(false);
 const privacy = ref(false);
@@ -114,6 +145,21 @@ const qualities = [
   { label: '极致 · 12Mbps/60fps', bitrate: 12_000_000, fps: 60 },
 ];
 const quality = ref(4_000_000);
+
+// 链路判定：只有 relay 才是走中继，其余都算直连（host 同机、srflx 打洞、prflx 反射）
+const routeLabel = computed(() => {
+  const t = stats.candidateType;
+  if (!t) return '探测中';
+  if (t === 'relay') return '中继';
+  return '直连';
+});
+const routeClass = computed(() => (stats.candidateType === 'relay' ? 'relay' : 'direct'));
+const routeTitle = computed(() =>
+  stats.candidateType === 'relay'
+    ? '当前经 TURN 服务器中转，带宽与延迟受中继影响'
+    : '当前为点对点直连，不占服务器带宽'
+);
+const qualityLabel = computed(() => qualities.find((q) => q.bitrate === quality.value)?.label || '');
 
 let session: MasterSession | null = null;
 let capture: InputCapture | null = null;
@@ -179,6 +225,10 @@ onMounted(async () => {
       }
     },
     onStats: (s) => Object.assign(stats, s),
+    // 自动降档：只在当前不是最低档时才切，切完给个提示
+    onSuggest: (kbps) => adjustQuality(kbps, 'auto'),
+    // 断线重连提示，让用户知道不是卡死了
+    onRecovering: (n) => showToast(`连接中断，正在重连（第 ${n} 次）`),
     onAudio: (yes) => {
       hasAudio.value = yes;
       // 默认静音：远控时突然出声容易惊到人，用户点了才播
@@ -203,7 +253,18 @@ onMounted(async () => {
 // 切换码率档位
 function applyQuality() {
   const q = qualities.find((x) => x.bitrate === quality.value) || qualities[1];
-  session?.applyBandwidth(q.bitrate, q.fps);
+  session?.applyBandwidth(q.bitrate, q.fps, hint.value);
+}
+
+// 自动降档：把目标码率落到不高于它的最高档位，避免跨太多档导致画质崩
+function adjustQuality(targetKbps: number, source: 'auto' | 'user') {
+  const target = targetKbps * 1000;
+  const lower = [...qualities].reverse().find((q) => q.bitrate <= target);
+  if (!lower) return;
+  if (lower.bitrate >= quality.value) return; // 已经是最低或更低，不动
+  quality.value = lower.bitrate;
+  applyQuality();
+  if (source === 'auto') showToast(`网络变差，已自动降到「${lower.label}」`);
 }
 
 function toggleFullscreen() {
@@ -240,7 +301,7 @@ function toggleAudio() {
 // 编码策略：文字优先保清晰，流畅优先保帧率
 function applyHint() {
   session?.sendHint(hint.value);
-  session?.applyBandwidth(quality.value, hint.value === 'motion' ? 60 : 30);
+  session?.applyBandwidth(quality.value, hint.value === 'motion' ? 60 : 30, hint.value);
   showToast(hint.value === 'motion' ? '已切换为流畅优先' : '已切换为文字优先');
 }
 
@@ -491,6 +552,58 @@ onBeforeUnmount(() => {
 .tool.danger {
   color: #fca5a5;
   border-color: rgba(239, 68, 68, 0.4);
+}
+
+.stats .route {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.stats .route.direct {
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.4);
+}
+
+.stats .route.relay {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+.stats .warn,
+.diag .warn {
+  color: #f87171;
+}
+
+.diag {
+  position: absolute;
+  top: 58px;
+  right: 14px;
+  width: 268px;
+  background: rgba(14, 17, 22, 0.96);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 12px;
+  z-index: 12;
+}
+
+.diag-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 0;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
+}
+
+.diag-row span {
+  color: var(--text-dim);
+}
+
+.diag-tip {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-dim);
 }
 
 .progress {

@@ -141,7 +141,8 @@ export const sessionRepo = {
       .prepare(
         `SELECT COUNT(*) AS total,
                 COALESCE(SUM(duration), 0) AS totalDuration,
-                COALESCE(ROUND(AVG(duration)), 0) AS avgDuration
+                COALESCE(ROUND(AVG(duration)), 0) AS avgDuration,
+                COALESCE(SUM(CASE WHEN relay = 1 THEN 1 ELSE 0 END), 0) AS relayTotal
          FROM session_log WHERE ended_at IS NOT NULL`
       )
       .get();

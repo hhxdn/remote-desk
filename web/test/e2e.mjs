@@ -234,6 +234,40 @@ async function main() {
   );
   check('连接状态为已连接', true);
 
+  // 7.1 链路标记：E2E 里两端都在 127.0.0.1，必然是直连（host 候选）
+  // 统计 1 秒采一次，先等它离开"探测中"再断言，否则读到的是首帧空值
+  await masterPage.waitForFunction(
+    () => (document.querySelector('.stats .route')?.textContent || '').trim() !== '探测中',
+    { timeout: 10000 }
+  );
+  const routeInfo = await masterPage.evaluate(() => {
+    const el = document.querySelector('.stats .route');
+    return { text: el?.textContent?.trim() || '', cls: el?.className || '' };
+  });
+  check('统计栏给出链路类型', ['直连', '中继'].includes(routeInfo.text), routeInfo);
+  check('本机互连判定为直连', routeInfo.text === '直连' && routeInfo.cls.includes('direct'), routeInfo);
+
+  // 7.2 诊断面板：打开后应出现候选类型与编码
+  await masterPage.evaluate(() => {
+    const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '诊断');
+    btn?.click();
+  });
+  await masterPage.waitForFunction(() => !!document.querySelector('.diag'), { timeout: 5000 });
+  const diag = await masterPage.evaluate(() => {
+    const rows = [...document.querySelectorAll('.diag .diag-row')].map((r) => r.textContent.replace(/\s+/g, ' ').trim());
+    return rows;
+  });
+  check('诊断面板列出 9 项指标', diag.length === 9, diag.length);
+  check('诊断面板带候选类型', diag.some((r) => r.includes('候选类型')), diag);
+  check('诊断面板带丢包率', diag.some((r) => r.includes('丢包率')), diag);
+  const candidateRow = diag.find((r) => r.includes('候选类型')) || '';
+  check('候选类型已取到具体值（非探测中）', !candidateRow.includes('探测中'), candidateRow);
+  // 关掉面板，避免遮挡后续鼠标注入
+  await masterPage.evaluate(() => {
+    const btn = [...document.querySelectorAll('.diag button')].find((b) => b.textContent.includes('关闭'));
+    btn?.click();
+  });
+
   // 8. 鼠标移动注入
   const box = await masterPage.evaluate(() => {
     const r = document.querySelector('video.screen').getBoundingClientRect();
@@ -547,8 +581,23 @@ async function main() {
     const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('登录'));
     btn?.click();
   });
-  await adminPage.waitForFunction(() => document.querySelectorAll('.stat-value').length === 4, { timeout: 10000 });
+  await adminPage.waitForFunction(() => document.querySelectorAll('.stat-value').length === 6, { timeout: 10000 });
   check('后台登录后渲染概览卡片', true);
+  // 概览新增 P2P 直连率与中继占比，两者互补应为 100%
+  // 卡片先渲染骨架再填数，等数值到位再断言，否则读到初始的 0/0
+  await adminPage.waitForFunction(
+    () => {
+      const vals = [...document.querySelectorAll('.stat-value')].slice(4, 6);
+      if (vals.length !== 2) return false;
+      const sum = vals.reduce((a, el) => a + parseFloat(el.textContent || '0'), 0);
+      return Math.abs(sum - 100) < 0.2;
+    },
+    { timeout: 15000 }
+  );
+  const ratios = await adminPage.evaluate(() =>
+    [...document.querySelectorAll('.stat-value')].slice(4, 6).map((el) => parseFloat(el.textContent))
+  );
+  check('概览展示直连率与中继占比', ratios.length === 2 && Math.abs(ratios[0] + ratios[1] - 100) < 0.2, ratios);
   await adminPage.waitForFunction(() => document.querySelectorAll('tbody tr').length >= 3, { timeout: 10000 });
   const deviceRows = await adminPage.evaluate(() => document.querySelectorAll('tbody tr').length);
   check('后台设备表列出在线设备', deviceRows >= 3, deviceRows);

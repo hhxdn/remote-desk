@@ -1,6 +1,6 @@
 {
   "name": "remote-desk",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "WebRTC 远程控制系统：Web 主控 + Web/桌面被控",
   "scripts": {

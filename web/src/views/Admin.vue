@@ -34,7 +34,7 @@
       </div>
 
       <!-- 概览 -->
-      <div class="grid grid-4 mb-16">
+      <div class="grid grid-6 mb-16">
         <div class="card">
           <div class="stat-value">{{ overview.deviceOnline }}</div>
           <div class="stat-label">在线设备</div>
@@ -50,6 +50,14 @@
         <div class="card">
           <div class="stat-value">{{ formatDuration(overview.sessionTotalDuration) }}</div>
           <div class="stat-label">累计时长</div>
+        </div>
+        <div class="card">
+          <div class="stat-value" :class="{ warn: overview.relayRatio > 50 }">{{ overview.directRatio }}%</div>
+          <div class="stat-label">P2P 直连率</div>
+        </div>
+        <div class="card">
+          <div class="stat-value" :class="{ warn: overview.relayRatio > 50 }">{{ overview.relayRatio }}%</div>
+          <div class="stat-label">中继占比（{{ overview.sessionRelayTotal }} 次）</div>
         </div>
       </div>
 
@@ -187,7 +195,15 @@ const tabs = [
 ];
 const tab = ref('devices');
 
-const overview = reactive({ deviceOnline: 0, deviceTotal: 0, sessionTotal: 0, sessionTotalDuration: 0 });
+const overview = reactive({
+  deviceOnline: 0,
+  deviceTotal: 0,
+  sessionTotal: 0,
+  sessionTotalDuration: 0,
+  sessionRelayTotal: 0,
+  relayRatio: 0,
+  directRatio: 0,
+});
 const devices = ref<any[]>([]);
 const sessions = ref<any[]>([]);
 const blacklist = ref<any[]>([]);

@@ -201,13 +201,16 @@ export const sessionRepo = {
     const row = await one(
       `SELECT COUNT(*) AS total,
               COALESCE(SUM(duration), 0) AS totalDuration,
-              COALESCE(ROUND(AVG(duration)), 0) AS avgDuration
+              COALESCE(ROUND(AVG(duration)), 0) AS avgDuration,
+              COALESCE(SUM(CASE WHEN relay = 1 THEN 1 ELSE 0 END), 0) AS relayTotal
        FROM session_log WHERE ended_at IS NOT NULL`
     );
     return {
       total: Number(row.total || 0),
       totalDuration: Number(row.totalDuration || 0),
       avgDuration: Number(row.avgDuration || 0),
+      // 走中继的会话数，用来算 P2P 直连成功率
+      relayTotal: Number(row.relayTotal || 0),
     };
   },
 };

@@ -46,6 +46,11 @@ adminRouter.get('/overview', requireAdmin, async (ctx) => {
       sessionTotal: stats.total,
       sessionTotalDuration: stats.totalDuration,
       sessionAvgDuration: stats.avgDuration,
+      // 中继占比：越高说明 P2P 打洞成功率越差，该查 STUN/TURN 与两端网络策略
+      sessionRelayTotal: stats.relayTotal || 0,
+      relayRatio: stats.total ? Math.round(((stats.relayTotal || 0) / stats.total) * 1000) / 10 : 0,
+      // 直连成功率，和 relayRatio 互补，后台看这个更直观
+      directRatio: stats.total ? Math.round((1 - (stats.relayTotal || 0) / stats.total) * 1000) / 10 : 0,
     },
   };
 });

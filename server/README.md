@@ -6,9 +6,10 @@
 ```bash
 npm install
 npm start              # 默认 7100（SQLite + 内存）
-npm test               # 35 项信令自测（真实起服务 + socket.io 客户端）
-npm run test:mysql     # 同一套 35 项，切到真实 MySQL 重跑
+npm test               # 37 项信令自测（真实起服务 + socket.io 客户端）
+npm run test:mysql     # 同一套 37 项，切到真实 MySQL 重跑
 npm run test:cluster   #  9 项，两个节点 + 共享 MySQL + Redis，验证跨节点信令
+npm run test:turn      # 21 项，TURN 凭证两种模式，含 openssl 交叉验证
 ```
 
 ## 职责边界
@@ -32,7 +33,7 @@ src/socket/hub.js        信令核心：注册、心跳、连接、转发、房�
 src/http/app.js          REST + 静态托管（自动托管 ../web/dist）
 src/http/routes/admin.js 后台接口（登录、概览、设备、会话、黑名单、踢人）
 src/index.js             启动入口
-test/signaling.test.js   35 项自测（两驱动通用）
+test/signaling.test.js   37 项自测（两驱动通用）
 test/cluster.test.js      9 项多实例测试（7201 / 7202 + Redis）
 ```
 

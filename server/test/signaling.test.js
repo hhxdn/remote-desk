@@ -198,6 +198,20 @@ async function main() {
     headers: { authorization: `Bearer ${login.token}` },
   }).then((r) => r.json());
   check('概览接口返回设备在线数', overview.ok === true && overview.data.deviceOnline === 1, overview);
+  // 新增：直连率 + 中继占比，两者互补，服务端必须先给出可用数值
+  check(
+    '概览返回直连率与中继占比',
+    typeof overview.data.relayRatio === 'number' &&
+      typeof overview.data.directRatio === 'number' &&
+      Math.abs(overview.data.relayRatio + overview.data.directRatio - 100) < 0.2,
+    overview.data
+  );
+  check(
+    '中继次数为数字且不大于总连接数',
+    typeof overview.data.sessionRelayTotal === 'number' &&
+      overview.data.sessionRelayTotal <= overview.data.sessionTotal,
+    overview.data
+  );
 
   const sessions = await fetch(`${BASE}/api/admin/sessions`, {
     headers: { authorization: `Bearer ${login.token}` },

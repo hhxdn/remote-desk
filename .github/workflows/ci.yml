@@ -1,0 +1,41 @@
+# 最小 CI：跑服务端信令测试（SQLite 模式，无需外部依赖）、TURN 凭证测试、构建前端
+# MySQL / Redis / 集群用例依赖外部服务，交给本地 npm run test:all 跑
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装服务端依赖
+        working-directory: server
+        run: npm ci
+
+      - name: 服务端信令测试
+        working-directory: server
+        run: node test/signaling.test.js
+
+      - name: TURN 凭证测试
+        working-directory: server
+        run: node test/turn.test.js
+
+      - name: 安装前端依赖并构建
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: 桌面端语法检查
+        working-directory: desktop
+        run: node --check main.js && node --check preload.js
